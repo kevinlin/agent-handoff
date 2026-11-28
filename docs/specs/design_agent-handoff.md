@@ -449,8 +449,10 @@ The honest summary, because a design that claims uniform enforcement is lying ab
 | Cursor effort must be `model` | script (`validate_effort`, `validate_backend_efforts`) | none available |
 | Empty, `auto`, or bracket-form model on cursor | script, at submit and setup; resume refuses a parent that recorded no plain slug | none available |
 | Every cursor job, fix rounds included, passes `--model` | script (`write_cursor_exec_line`) | none available |
-| A cursor job at Cursor's 1M context (Max Mode) | measured for plain slugs, not enforced; `status` and `result` report `context_window` | the first job on that slug and build runs at 1M until the driver reads the line and cancels it |
+| A cursor job at Cursor's 1M context | measured for plain slugs, not enforced; `status` and `result` report `context_window` | the first job on that slug and build runs at 1M until the driver reads the line and cancels it |
 | A cursor slug that ran at a size in millions, launched again on the same build | script (`submit` and `resume` read this repo's cursor jobs) | none available in this repo; another repo's first job is caught by `context_window` only |
+| Cursor's saved Max Mode flag on when a cursor job or smoke run starts | script (`submit`, `resume` and smoke run `cursor-max-mode.py off`; an unreadable `cli-config.json` or a relative config path refuses) | a job that requires Max Mode, started elsewhere in parallel, can set it again; the next launch turns it off |
+| A configured cursor slug that requires Max Mode | the wizard offers only slugs that run without it; smoke refuses the rest before its paid run | a per-job `--model` or a config that skipped smoke reaches its first job; that job runs in Max Mode |
 | Binary is `cursor-agent`, never the IDE | script (`resolve_worker_bin`, `cli_available`) | none available |
 | Cursor posture narrower than `--force` | nothing; only the user's Cursor deny rules | a worker reads outside the repo, reaches the network, and commits | <!-- risk-ok: Cursor CLI flag name -->
 | A base name resolved to an unchosen variant | wizard offers catalogue slugs only | a hand-written config runs whatever Cursor picks; `init` records it |

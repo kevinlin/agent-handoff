@@ -15,7 +15,7 @@ Each CLI's behaviour comes from live probes, recorded in `docs/research/`:
 | CLI | Research doc | Probed on |
 | --- | --- | --- |
 | Copilot | `github-copilot-cli-specification.md`, `fetch-copilot-models.md` | GitHub Copilot CLI 1.0.83; the command line re-checked on 1.0.109 (4.0.1) |
-| Cursor | `cursor-cli-specification.md` | build `2026.09.28-64d2043`, fifteen runs plus the live end-to-end run; model selection and context window re-probed on `2026.11.19-f005e9d` (4.0.2) |
+| Cursor | `cursor-cli-specification.md` | build `2026.09.28-64d2043`, fifteen runs plus the live end-to-end run; model selection and context window re-probed on `2026.11.19-f005e9d` (4.0.2); Max Mode read from the CLI's code and model API on `2026.11.22-e9042b2` (4.0.5) |
 | Antigravity | `antigravity-cli-specification.md` | `agy` 1.3.5, 55 evidence records plus three driver runs and the live end-to-end run |
 | all | `cross-agent-cli-permissin-mode.md` | the permission-posture proposal this design deviates from (*Deviations*) |
 
@@ -141,7 +141,7 @@ No preset names a copilot, cursor, or antigravity identity; the presets use clau
 
 ### Cursor jobs name a plain slug, and report their context window (4.0.2)
 
-Cursor's picker offers some models at two context sizes. Claude Sonnet 5.5 comes at 300K or 1M. Picking 1M sets Cursor's own `maxMode` flag, and that is what a Cursor user calls Max Mode. Cursor's pricing page gives Sonnet 5.5 the same per-token rate up to 1M on current plans. Legacy request-based plans bill Max Mode at the API rate plus 20%. Either way 1M spends usage much faster. Each request can carry up to 1M of history before Cursor compacts it, and even a reply-only run sent about 44k tokens at 1M against 24k at 300K (CTXBRACKET, CTXSLUG). A delegated job runs for many turns. Handoff's aim is that no cursor job runs at 1M. What it can enforce is narrower, and this section says which part is which.
+Cursor's picker offers some models at two context sizes. Claude Sonnet 5.5 comes at 300K or 1M. Picking 1M sets Cursor's own `maxMode` flag, and that is what a Cursor user calls Max Mode. 4.0.5 found that 1M is only one way to set the flag, and that a saved flag makes a 300K run Max Mode too (*Cursor jobs run with Max Mode off (4.0.5)*). Cursor's pricing page gives Sonnet 5.5 the same per-token rate up to 1M on current plans. Legacy request-based plans bill Max Mode at the API rate plus 20%. Either way 1M spends usage much faster. Each request can carry up to 1M of history before Cursor compacts it, and even a reply-only run sent about 44k tokens at 1M against 24k at 300K (CTXBRACKET, CTXSLUG). A delegated job runs for many turns. Handoff's aim is that no cursor job runs at 1M. What it can enforce is narrower, and this section says which part is which.
 
 What build `2026.11.19-f005e9d` does (research section 13):
 
@@ -168,7 +168,7 @@ What this guarantees, and what it does not:
 - **Measured, not enforced.** A plain slug selected the model's default context in every probe: four slugs, three families, one build. A base name outside the catalogue is also slug-shaped, and Cursor resolves it to a variant it picks (H0). Its context was not probed.
 - **Detected after launch.** The first job on a slug that a new build sends to 1M runs at 1M until the driver reads `context_window` and cancels it. A build whose `init` drops the size reads `null`, and then nothing warns and nothing is held.
 
-The catalogue is not filtered. A display name's "1M" does not predict the run: `Claude Opus 5.5 1M High` ran at 300K (CTXOPUS).
+4.0.2 did not filter the catalogue. 4.0.5 filters it by Max Mode, not by context. A display name's "1M" does not predict the run: `Claude Opus 5.5 1M High` ran at 300K (CTXOPUS).
 
 Rejected alternatives:
 
@@ -181,9 +181,64 @@ Rejected alternatives:
 
 Limits:
 
-- **Cursor's `maxMode` is not the context.** Opus 5.5, Opus 5 and GPT-5.6 Sol saved `maxMode: true` at their default contexts. Cursor's docs say they "require Max Mode on legacy request-based plans". On such a plan they bill at Max Mode rates whatever the context. Handoff's rule covers the context only.
+- **Cursor's `maxMode` is not the context.** Opus 5.5, Opus 5 and GPT-5.6 Sol saved `maxMode: true` at their default contexts. Cursor's docs say they "require Max Mode on legacy request-based plans". On such a plan they bill at Max Mode rates whatever the context. The 4.0.2 rule covers the context only. 4.0.5 covers the flag.
 - **The hold is per repo and per build.** It reads this repo's `.handoff/jobs/`, so another repo's first job on that slug is caught by `context_window` and not by the hold.
 - **Every `-p` run saves its model into the user's `~/.cursor/cli-config.json`** (CTXSAVED, CTXFRESH). That is Cursor's write, not Handoff's. After a Handoff run, the user's next interactive `cursor-agent` starts on the last cursor job's model.
+
+### Cursor jobs run with Max Mode off (4.0.5)
+
+The 4.0.2 premise was half right. Max Mode is Cursor's `maxMode` flag, and picking 1M is only one way to set it (research section 13). On a headless `--model` run the CLI uses Max Mode when the saved flag is `true` or when the slug's variant requires it, and then saves the result. Nothing on that path turns the flag off. So one job on a slug that requires Max Mode, such as any Opus 5.5 slug, makes every later cursor job request Max Mode, Sonnet 5.5 at 300K included. `init.model` still reads 300K, so `context_window` cannot see it. The user's config held `maxMode: true` through the 4.0.2 work, and those jobs requested Max Mode.
+
+4.0.5 adds two rules and keeps the 4.0.2 ones.
+
+**1. Submit, resume and smoke turn the saved flag off before Cursor starts.**
+
+- **Which file.** It is `cli-config.json` in the directory the CLI reads. The environment the Cursor process gets decides that directory: `CURSOR_CONFIG_DIR` when it is set and not blank, used as given; else `$XDG_CONFIG_HOME/cursor` when that is set and not blank; else `$HOME/.cursor`. A relative value in the variable that decides the path refuses the job. The CLI resolves a relative path against its own working directory: the repo, a worktree that does not exist yet, or smoke's target repo. Handoff would then reset a different file. The refusal says to make the path absolute.
+- **What is written.** Only when top-level `maxMode` is exactly `true`. Handoff then writes `maxMode: false`, and also `maxModeAutoEnabled: false` when that key is `true`. Cursor writes the same pair when it turns an auto-enabled flag off. `maxModeAutoEnabled: true` with `maxMode` not `true` is left alone: it does not turn Max Mode on. Every other key and the key order stay as they were. The file keeps Cursor's format: two-space JSON with a trailing newline. Handoff writes a temporary file in the target's directory and renames it over the target, with the target's file mode.
+- **A concurrent write.** Just before the rename, Handoff reads the file again. If the bytes changed since the first read, Handoff starts again with the new content. After three tries it refuses. So a stale read cannot overwrite a change another process made, for example to `authInfo` or `permissions`. A write that lands between that last check and the rename is still lost (*Limits*).
+- **When nothing is written.** A missing file or a missing directory writes nothing and creates nothing. A `maxMode` that is not exactly `true` (`false`, absent, `"true"`, `1`) writes nothing: Cursor reads each as Max Mode off.
+- **Links and permissions.** A symlinked `cli-config.json` is followed: the target file is rewritten in its own directory, and the link stays. A file Handoff may not write, or a directory where the temporary file cannot be created, refuses the job when a write is needed, and the original is left as it was. A read-only file whose flag is already off is not a refusal.
+- **When the job is refused.** Handoff refuses an unreadable file, invalid JSON, a top level that is not an object, a relative path, and a write that fails or gives up. The refusal names the path. The original stays unchanged, and no temporary file is left. Submit and resume refuse before the job directory exists. Smoke refuses before its paid run.
+- **Where.** The reset runs in `submit` and `resume` after every other refusal and before the job directory is created. The other refusals are the empty and bracket model, the hold, and the job-directory collision. A write prints one stderr line naming the path, and the job's `meta` then records `cursor_max_mode_reset=<path>`. `--dry-run` writes nothing. It prints `cursor_max_mode=on <path>` when the saved flag is `true`, which says what a real submit would try to change, not that the write would succeed. It prints `cursor_max_mode=off <path>` otherwise, and an empty `cursor_max_mode=` on other backends. The refusals for an unreadable file, invalid JSON or a relative path apply to `--dry-run` too.
+- **One helper.** `scripts/cursor-max-mode.py off [--dry-run]` holds the path rule and the write. `delegate-job.sh` runs it, and `handoff-setup.py` imports it for smoke. On success it exits 0 and prints `reset <path>`, `on <path>` (dry-run only) or `off <path>`. On a refusal it exits 1 with the reason on stderr.
+- **Submit stays offline.** It reads no catalogue and no token (*Catalogue membership: at setup and smoke, not at submit*).
+
+**2. Setup offers only slugs that run without Max Mode, and smoke refuses the rest.**
+
+- **Source.** Cursor's model API (research section 13): `POST https://api2.cursor.sh/aiserver.v1.AiService/AvailableModels` with the headers `Authorization: Bearer <token>`, `Content-Type: application/json` and `Connect-Protocol-Version: 1`, and the body `{"useModelParameters": true, "doNotUseMarkdown": true}`. The wizard calls it whenever it reads its catalogues: when the controller starts and after each successful Apply. A browser reload serves the cached state and makes no call. Smoke calls it once per cursor identity. `cursor-agent models` still gives the list of slugs, `auto` dropped as today, and the API classifies them.
+- **Token.** Supported on macOS and Linux. Handoff takes the first token it finds, in the CLI's own order. First `CURSOR_AUTH_TOKEN`. On macOS, the keychain item with service `cursor-access-token` and account `cursor-user`, read with `security find-generic-password -s cursor-access-token -a cursor-user -w` under a 5-second limit. On Linux, `accessToken` in the CLI's `auth.json` (`$XDG_CONFIG_HOME/cursor/auth.json`, else `$HOME/.config/cursor/auth.json`). It is treated like the Copilot bearer. It stays in memory and goes only to that fixed URL. Redirects are refused. It never appears in page state, a log line or an error message.
+- **When the API cannot be read.** Each of these makes the whole catalogue unreadable: no token, a timeout (10 seconds), a refused redirect, HTTP 401, 403 or 5xx, a body that is not JSON, and a `models` field that is missing or not a list. The reason names the fix: `cursor-agent login` for a missing or refused token, the network otherwise.
+- **Rule.** It is the CLI's own rule. For each slug, walk the models in the order the API returns them, and each model's variants in order. Take the first variant whose `legacySlug` or `variantStringRepresentation` equals the slug. The slug runs without Max Mode when that model's `supportsNonMaxMode` is not `false` and that variant's `isMaxMode` is not `true`. An absent boolean is `false`, as protobuf JSON leaves `false` out. The walk can meet a model or variant with the wrong shape: not an object, `variants` not a list, a slug field that is not a string, or a flag that is not a boolean. That makes the slug unclassifiable, because a walk that skipped the entry could pick a different variant than Cursor does. So does a listed slug that no variant names: the CLI would then resolve it through saved parameters that Handoff does not read. An unclassifiable slug is treated as requiring Max Mode.
+- **Wizard.** It offers the slugs that run without Max Mode, and only those. Each option's label is Cursor's display name followed by the context its variant resolves to, from the variant's `context` parameter when it has one, as in `Claude Sonnet 4.6 1M (runs at 200K)`. The page shows labels, and the display names mislead. When the API cannot be read, the page offers no Cursor model and names the fix, as it does when `cursor-agent models` fails.
+- **A configured slug the wizard does not offer.** One that the API classifies as requiring Max Mode, or as unclassifiable, stays visible, marked as requiring Max Mode, and is display-only. The page does not treat it as a valid choice, and `normalize_payload` refuses it in Preview and Apply. When the API was unreadable, nothing is known about the slug, so it keeps today's retention. It is visible, marked, and accepted by Preview, so reopening the page offline cannot rewrite a working config. Smoke then checks it.
+- **Smoke.** After the membership check and before the paid run, smoke refuses a slug that requires Max Mode, or one it cannot classify, at no cost. It then turns the saved flag off with the same helper, and only then makes the paid run.
+- **Typed models.** The terminal wizard and `--role-model` still accept a typed slug without this check, as they do for membership. Smoke closes that gap.
+
+What this guarantees, and what it does not:
+
+- **Enforced.** When Handoff launches a cursor job or a cursor smoke run, it has just written or confirmed `maxMode` off in the file that run reads. A run on a slug that does not require Max Mode then runs without it, unless another process sets the flag again first (*Limits*).
+- **Checked at setup and smoke, not at submit.** A per-job `--model`, a hand-written config that skipped smoke, or a Cursor build that changes which variant a slug names can still launch a job that requires Max Mode. That job turns the flag on again, and the next cursor launch turns it off.
+- **Not observable in a run.** No event says whether a request used Max Mode, and `init.model` names only the context. The evidence for a job is the file before and after, the `meta` line, and the CLI's rule.
+- **Not probed.** A job that requires Max Mode can start while another cursor job is running. Whether the running job re-reads the flag it set was not probed.
+- **Not measured.** What a Max Mode request costs on the user's plan.
+
+Rejected alternatives:
+
+- **The free probe on every slug at page load** (research section 13). It uses the CLI's own resolution, but it takes about 3 seconds per slug across 283 slugs, and each probe rewrites a config file.
+- **The ACP server's model list.** It carries no Max Mode field.
+- **Filtering on display names.** They mislead both ways.
+- **Classifying at submit.** That would add a token read and a network call before every launch. The user chose to keep submit offline.
+- **Turning the flag off after a job.** A parallel job or the user's own session may have set it by then. Turning it off before each launch is enough for Handoff's own jobs.
+- **Also writing the saved `model.maxMode`.** A run that names `--model` never reads it.
+- **Exchanging `CURSOR_API_KEY` for a token.** Only `CURSOR_AUTH_TOKEN` or a login is read.
+
+Limits:
+
+- **The rule is read from Cursor's code, not from a documented API.** A build that changes it makes the filter wrong until Handoff follows it. The free probe checks one slug by the CLI's own resolution.
+- **Some token stores are not read.** An API-key-only setup, a Linux login kept in the OS secret store, or a DPoP-bound token gives no catalogue. The wizard then offers no Cursor model, and smoke fails and names `cursor-agent login` or `CURSOR_AUTH_TOKEN`.
+- **The write can still race Cursor's own.** The re-read before the rename narrows the window but cannot close it: Cursor takes no lock Handoff could honour. A write that lands in that window is lost; a model save comes back on the next run. Another process can also start a job that requires Max Mode after Handoff's write and before the new job reads the file. That job sets the flag again first.
+- **Windows is not supported**, so its `auth.json` under `%APPDATA%\Cursor\` and its DPAPI store are not read.
+- **It is the one write Handoff makes to Cursor's configuration** (*Handoff writes no CLI permission config*).
 
 ## Command lines
 
@@ -292,7 +347,7 @@ Antigravity's read-only has one stated limit. Plan mode refused writes through t
 
 ### Handoff writes no CLI permission config
 
-Handoff authors no writes to `.cursor/cli.json`, `~/.cursor/`, or a relocated `CURSOR_CONFIG_DIR`, and none under `~/.gemini/`, which covers `agy`'s `antigravity-cli/settings.json`, its `permissions.allow` rules, and its `trustedWorkspaces` list. Files a CLI writes there itself, such as Cursor's default `cli-config.json`, are not Handoff writes.
+Handoff authors no writes to `.cursor/cli.json`, `~/.cursor/`, or a relocated `CURSOR_CONFIG_DIR`, and none under `~/.gemini/`, which covers `agy`'s `antigravity-cli/settings.json`, its `permissions.allow` rules, and its `trustedWorkspaces` list. Files a CLI writes there itself, such as Cursor's default `cli-config.json`, are not Handoff writes. One exception, since 4.0.5: before a cursor job or a cursor smoke run, when `maxMode` in `cli-config.json` is `true`, Handoff sets it to `false`, and sets `maxModeAutoEnabled` to `false` too when that is `true` (*Cursor jobs run with Max Mode off*). Those keys select billing, not permissions, and no permission key is touched.
 
 ### Deviations from `docs/research/cross-agent-cli-permissin-mode.md`
 
@@ -403,7 +458,7 @@ Nothing is a hardcoded guess.
 | codex | the account-aware `model/list` | per model, from the same call |
 | claude | `claude --help`, plus the stable `fable`/`opus`/`sonnet`/`haiku` aliases, with `[1m]`/`1M` context variants normalized and deduplicated | the claude enum |
 | copilot | the account's entitlement API (*Copilot model catalogue*) | per model, from the same call |
-| cursor | `cursor-agent models`, about a second, free | `model`, locked |
+| cursor | `cursor-agent models`, about a second, free, filtered to the slugs that run without Max Mode by Cursor's model API (*Cursor jobs run with Max Mode off*) | `model`, locked |
 | antigravity | `agy --output-format json models`, about two seconds, free | `model`, locked |
 
 `cursor-agent models` prints text, one `slug - Display name` line per model, and a small line parser reads it, dropping `auto`. `agy`'s JSON form needs no line parser: `command.data.models[]` carries `id` and `label`. The output flag goes before the subcommand, because after it `agy` rejects it (MODELJSON, MJSONGLOBAL); the text form took four seconds.
@@ -415,7 +470,7 @@ Rules shared by every catalogue:
 - **The engine refuses a model the served list does not offer** (`normalize_payload`), on copilot, cursor, and antigravity, so the wizard's own API cannot write a pair nothing checked. `auto` is exempt from that refusal only so the engine's reasoned message is what the user reads; it is refused either way.
 - **Effort is locked to `model`** for cursor and antigravity in both wizards. The code paths are keyed by a backend set, not by one name.
 
-Opening the page starts no worker session. It runs `--version` on Codex, Copilot, and Cursor, `cursor-agent models`, and `agy --version`, `agy --help` (the identity check), and the `agy` catalogue command. `tests/test_handoff_setup_ui.py` pins those call lists: no Copilot session, exactly `--version` and `models` on Cursor, and exactly those three on `agy`.
+Opening the page starts no worker session. It runs `--version` on Codex, Copilot, and Cursor, `cursor-agent models`, and `agy --version`, `agy --help` (the identity check), and the `agy` catalogue command. On Cursor it also reads the token (on macOS with one `security` call) and makes one request to Cursor's model API. `tests/test_handoff_setup_ui.py` pins those call lists: no Copilot session, exactly `--version` and `models` on Cursor plus the one model API request, and exactly those three on `agy`. No test reads the real keychain or reaches `api2.cursor.sh`.
 
 ### Copilot model catalogue
 
@@ -466,7 +521,7 @@ Smoke is the installation probe: it checks that a CLI answers on the configured 
 | codex | the delegate dry-run chain | exit 0 |
 | claude | one fresh, tool-free, non-persistent session: `claude --print --no-session-persistence --no-chrome --permission-mode plan --tools "" --model <model> --effort <effort>` (plus `--agent handoff-<identity>` when that agent file exists), in a cleaned environment, 120-second limit | exit 0 and `HANDOFF_SMOKE_OK` in stdout |
 | copilot | the dry-run chain, which also prints the egress flags as `copilot_egress=`; then `validate_copilot_pair` with those flags: one `copilot -p <sentinel prompt> --output-format json --model <model> --reasoning-effort <effort> --mode plan --no-ask-user <sync-off> --no-auto-update`, 120-second limit | exit 0 |
-| cursor | the dry-run chain; the slug's membership in `cursor-agent models`; then one `cursor-agent -p <sentinel prompt> --output-format stream-json --trust --model <slug> --mode ask` | exit 0 and `HANDOFF_SMOKE_OK` in the last `assistant` event's text |
+| cursor | the dry-run chain; the slug's membership in `cursor-agent models`; the slug runs without Max Mode by Cursor's model API (4.0.5); the saved `maxMode` turned off; then one `cursor-agent -p <sentinel prompt> --output-format stream-json --trust --model <slug> --mode ask` | exit 0 and `HANDOFF_SMOKE_OK` in the last `assistant` event's text |
 | antigravity | the dry-run chain; the id's membership in the catalogue; then one `agy -p <sentinel prompt> --output-format stream-json --model <id>` with no posture flag | exit 0, `result.status` `SUCCESS`, and `HANDOFF_SMOKE_OK` in the last `agent_response` text |
 
 The paid step's cost is lopsided on Copilot, Cursor, and Antigravity. A model or pair the account cannot use is refused before any session, at no cost. Smoke quotes the CLI's message verbatim. Copilot's names the exact pair to change (`Reasoning effort "max" is not supported for model …`), and Cursor's and `agy`'s list the available models. A Copilot rejection can arrive at two layers, and only the CLI layer writes stderr, so an API-layer refusal is read back out of the JSON stream's `session.error`. A usable pair costs one small request: one premium request on Copilot, about 16k input tokens on Cursor's `gpt-5.4-mini`, and about 12k on Antigravity's Flash or 4k on Sonnet (DRV_SMOKE, DRV_SONNET). When the catalogue cannot be read, smoke fails and names the fix.
@@ -508,6 +563,8 @@ These rows also appear in the flow-wide table in `docs/specs/design_agent-handof
 | A cursor job never runs on the CLI's saved selection | script (every cursor line passes `--model`; submit refuses an empty model; resume refuses a parent with none, or with a recorded model that is not a plain slug) | none available |
 | A cursor slug that ran at a size in millions is not launched again on the same build | script (`submit` and `resume` read this repo's cursor jobs) | another repo's first job on that slug runs until the driver cancels it |
 | A cursor model is a plain catalogue slug, never the bracket form | script (`submit`, `validate_backend_models`) and the wizard's catalogue | none available |
+| Cursor's saved Max Mode flag is off when a cursor job or cursor smoke run starts | script (`submit`, `resume` and smoke run `cursor-max-mode.py off`; an unreadable `cli-config.json` refuses the job) | a job that requires Max Mode, running in parallel, can set the flag again mid-run; the next launch turns it off |
+| A configured cursor slug runs without Max Mode | the wizard offers only such slugs; smoke refuses the rest before its paid run | a per-job `--model` or a config that skipped smoke reaches its first job unchecked; that job runs in Max Mode and the next launch turns the flag off |
 | A cursor job runs at the model's default context, not 1M | measured for plain slugs, not enforced; `status` and `result` read `init.model` | the first job on a slug a new build sends to 1M runs until the next `status` and the driver cancels it, or until it ends or the wait times out under `status --wait`; a build whose `init` drops the size reads `null`, and nothing warns or holds |
 | A run cut short by a print timeout | the pinned `0s`, then the `print_timeout` error | output is partial; the driver treats the job as failed and resubmits |
 
@@ -568,7 +625,7 @@ Handoff reads `--help` at submit for the one flag whose spelling changed. Every 
 - the denial count, including an antigravity denial whose tool step ended `DONE` (P0's shape) and two actions in one `result`, plus the no-fall-through checks;
 - agent-message selection, and per-invocation usage on a resume fixture whose `result.usage` is cumulative.
 
-**A live end-to-end run on the real CLI** comes with each new backend, and with each fix to a backend's command line (4.0.1 on copilot, 4.0.2 on cursor). It runs in a scratch repo through an installed copy of the skill, and records the helper paths and the installed revision, which `install.sh` compares with the source. It confirms:
+**A live end-to-end run on the real CLI** comes with each new backend, and with each fix to a backend's command line (4.0.1 on copilot, 4.0.2 and 4.0.5 on cursor). It runs in a scratch repo through an installed copy of the skill, and records the helper paths and the installed revision, which `install.sh` compares with the source. It confirms:
 
 - one expected edit on disk;
 - one named repo check that actually ran, with its output in `log.jsonl`;
@@ -578,7 +635,7 @@ Handoff reads `--help` at submit for the one flag whose spelling changed. Every 
 - a `--read-only` job, asked to write a file, that leaves the tree unchanged;
 - a receipt and a cost receipt that count the job.
 
-The results are in each research doc's section 12. Both runs found things the probes and fakes had missed. On Cursor: the silent resume of an unknown id, a mistyped `workingDirectory` surfacing as `spawn /bin/zsh ENOENT`, `askQuestionToolCall` counted as a denial under plan mode, and the commit trailer on worktree commits. On `agy`: plan mode refuses every shell command. The 4.0.1 copilot run found three: `apply_patch`'s string arguments, which crashed `result`; `usage.json` cumulative over a resume; and the Copilot co-author trailer. The 4.0.2 cursor run (research section 13.1) reset the saved selection to 1M before each launch. It found that `cursor-agent -p` starts a detached `worker-server` that `cancel` does not reach.
+The results are in each research doc's section 12. Both runs found things the probes and fakes had missed. On Cursor: the silent resume of an unknown id, a mistyped `workingDirectory` surfacing as `spawn /bin/zsh ENOENT`, `askQuestionToolCall` counted as a denial under plan mode, and the commit trailer on worktree commits. On `agy`: plan mode refuses every shell command. The 4.0.1 copilot run found three: `apply_patch`'s string arguments, which crashed `result`; `usage.json` cumulative over a resume; and the Copilot co-author trailer. The 4.0.2 cursor run (research section 13.1) reset the saved selection to 1M before each launch. It found that `cursor-agent -p` starts a detached `worker-server` that `cancel` does not reach. The 4.0.5 cursor run (research section 13.2) seeded `maxMode: true` in a scratch config and logged each CLI call with the flag it saw. The wizard offered exactly the 76 of 283 slugs the model API classed as running without Max Mode. Smoke refused Opus 5.5 before any paid run. A real job's `-p` launch saw the flag off, and the job saved it off.
 
 ## Not doing
 
@@ -606,7 +663,7 @@ Cursor:
 - running without `--trust`;
 - a kill between `init` and the first tool call;
 - whether the Cursor IDE's model picker writes `~/.cursor/cli-config.json`, which would let an IDE choice of 1M reach a cursor job that passes no model. `ide_state.json` holds no model keys. Since 4.0.2 no Handoff cursor job passes no model;
-- whether a sticky `maxMode: true` in `cli-config.json` changes how a default-context run is billed on a legacy request-based plan.
+- what a Max Mode request costs on the user's current plan. Since 4.0.5 Handoff turns the saved flag off before each cursor job, so its own jobs request Max Mode only on a slug that requires it.
 
 Antigravity:
 
@@ -627,6 +684,7 @@ Antigravity:
 - **A rejected model fails as a job, after the job directory exists.** The user learns about it from the monitor's anomaly path, not from `submit`. Catalogues move: Cursor's had 246 inconsistently named entries, several per model family; Antigravity's held six account-dependent ids. A configured model can disappear between runs.
 - **Base names resolve silently on Cursor.** The web wizard refuses them, smoke checks membership for every other path, and `init` records the model that ran. A config that skips smoke reaches its first job unchecked, as a hand-written Copilot config does.
 - **What a Cursor slug selects can change in a CLI update.** Cursor updates itself, and its changelog shows headless model handling changing between builds ("Headless keeps Max-mode variants", v2026.08.11). Handoff relies on a slug selecting the default context. `context_window` and the hold catch a build that breaks that, but only after its first job on the slug has started.
+- **The Max Mode rule and Cursor's model API are not documented.** The wizard's filter and smoke's check copy a rule read from Cursor's code and call an internal RPC. A Cursor update can change either, and the filter is then wrong, or the wizard offers no Cursor model, until Handoff follows.
 - **A cursor job leaves a detached `worker-server` running.** `cursor-agent -p` starts one with launchd as its parent, so `cancel` does not reach it. In the 4.0.2 live run it was still running five minutes after its job ended. It is Cursor's process, and Handoff does not manage it.
 - **Cursor jobs rewrite the user's saved model selection.** Each one saves its slug into `~/.cursor/cli-config.json`, so the user's next interactive `cursor-agent` opens on it. Handoff no longer reads that selection.
 - **The Cursor sandbox finding rests on one machine.** It cannot be told whether force mode bypasses Cursor's sandbox or the sandbox is broken there. If a later build runs shells under `--sandbox enabled`, a sandbox-based `default` becomes possible, as its own change with its own probe.
@@ -666,6 +724,7 @@ Antigravity:
 | 3.10.0 | `antigravity`, receipt v8 | `plan_antigravity-cli-backend.md` |
 | 4.0.1 | copilot sync opt-out read from `--help`; `--reasoning-effort` | — |
 | 4.0.2 | cursor jobs always name a plain slug: fix rounds pass the model, the bracket form and an empty model refused, `context_window` reported, a slug that ran at 1M held per build | — |
+| 4.0.5 | cursor jobs and cursor smoke turn Cursor's saved `maxMode` off first; the wizard offers only slugs that run without Max Mode, read from Cursor's model API; smoke refuses the rest | — |
 
 This document consolidates, as of 2026-10-15, what were separate requirements and design docs for Cursor and Antigravity plus the permission-posture, Copilot-catalogue, Antigravity-catalogue, and CLI-prompt sections of `design_agent-identities-and-config.md`. The two plans cite requirement ids (R1.1 …) and decision numbers from the originals, which remain in git history: `git show bcd54de:docs/specs/requirements_cursor-cli-backend.md`, and likewise `design_cursor-cli-backend.md`, `requirements_antigravity-cli-backend.md`, and `design_antigravity-cli-backend.md`.
 
