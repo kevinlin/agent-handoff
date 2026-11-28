@@ -127,6 +127,14 @@ The cursor backend's binary is `cursor-agent`, set with HANDOFF_CURSOR_BIN.
 `cursor` on PATH is the Cursor IDE launcher and `agent` is too generic a name,
 so neither is ever resolved.
 
+Before a cursor submit or resume, `scripts/cursor-max-mode.py off` sets a saved
+`maxMode: true` in Cursor's cli-config.json to false (and `maxModeAutoEnabled`
+too when true), because a saved flag makes every headless run request Max Mode.
+A reset prints one stderr line and records `cursor_max_mode_reset=<path>` in
+meta. An unreadable or invalid file, or a relative CURSOR_CONFIG_DIR or
+XDG_CONFIG_HOME, refuses the job. --dry-run prints `cursor_max_mode=on <path>`
+or `off <path>` and writes nothing.
+
 Antigravity takes one effort, `model`: an Antigravity model id carries its effort
 (gemini-3.8-flash-low), so the id is the whole choice. A role-less antigravity job
 that names no --effort gets `model`. It must name a --model: an empty
@@ -630,6 +638,26 @@ is_cursor_model_slug() {
   [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]
 }
 
+# Cursor only. Runs scripts/cursor-max-mode.py: a saved `maxMode: true` makes
+# every headless run request Max Mode, and Cursor never turns it off. Sets
+# CURSOR_MAX_MODE_OUT to the helper's `<verb> <path>` line, and
+# CURSOR_MAX_MODE_RESET to the path when a real run rewrote the file.
+run_cursor_max_mode() {
+  local OUT
+  CURSOR_MAX_MODE_OUT=""
+  CURSOR_MAX_MODE_RESET=""
+  if [ "${1:-}" = "--dry-run" ]; then
+    OUT="$(python3 "$SCRIPT_DIR/cursor-max-mode.py" off --dry-run 2>&1)" || die "$OUT"
+  else
+    OUT="$(python3 "$SCRIPT_DIR/cursor-max-mode.py" off 2>&1)" || die "$OUT"
+    if [ "${OUT%% *}" = "reset" ]; then
+      CURSOR_MAX_MODE_RESET="${OUT#* }"
+      echo "cursor: turned Cursor's saved Max Mode off in $CURSOR_MAX_MODE_RESET" >&2
+    fi
+  fi
+  CURSOR_MAX_MODE_OUT="$OUT"
+}
+
 cmd_submit() {
   local PROMPT_FILE="" LABEL="task" EFFORT="high" MODEL="" ROLE="" READ_ONLY="false" DRY_RUN="false"
   local WORKTREE_BRANCH="" WORKTREE_BASE="" BASE_COMMIT=""
@@ -739,18 +767,25 @@ cmd_submit() {
 
   LABEL="$(echo "$LABEL" | tr -cs 'A-Za-z0-9_-' '-' | sed 's/^-//;s/-$//')"
   if [ "$DRY_RUN" = "true" ]; then
-    local SKIP_GIT_REPO_CHECK=""
+    local SKIP_GIT_REPO_CHECK="" CURSOR_MAX_MODE=""
+    if [ "$BACKEND" = "cursor" ]; then
+      run_cursor_max_mode --dry-run
+      CURSOR_MAX_MODE="$CURSOR_MAX_MODE_OUT"
+    fi
     [ "$BACKEND" = "codex" ] && { is_git_repo "$REPO" || SKIP_GIT_REPO_CHECK="--skip-git-repo-check"; }
-    printf 'role=%s\nbackend=%s\nbackend_source=%s\nmodel=%s\neffort=%s\nmodel_source=%s\neffort_source=%s\ncodex_bin=%s\ncodex_bin_source=%s\ncodex_version=%s\nskip_git_repo_check=%s\npermission_mode=%s\npermission_posture=%s\npermission_posture_source=%s\ncopilot_egress=%s\n' \
+    printf 'role=%s\nbackend=%s\nbackend_source=%s\nmodel=%s\neffort=%s\nmodel_source=%s\neffort_source=%s\ncodex_bin=%s\ncodex_bin_source=%s\ncodex_version=%s\nskip_git_repo_check=%s\npermission_mode=%s\npermission_posture=%s\npermission_posture_source=%s\ncopilot_egress=%s\ncursor_max_mode=%s\n' \
       "${ROLE:-none}" "$BACKEND" "$BACKEND_SOURCE" "${MODEL:-default}" "$EFFORT" "$MODEL_SOURCE" "$EFFORT_SOURCE" \
       "$CODEX_BIN" "$CODEX_BIN_SOURCE" "$CODEX_VERSION" "$SKIP_GIT_REPO_CHECK" "$PERMISSION_MODE" "$PERMISSION_POSTURE" "$PERMISSION_POSTURE_SOURCE" \
-      "$COPILOT_EGRESS"
+      "$COPILOT_EGRESS" "$CURSOR_MAX_MODE"
     return 0
   fi
   local JOB_ID
   JOB_ID="$(make_job_id "$LABEL")"
   JOB="$(job_dir "$JOB_ID")"
   [ -e "$JOB" ] && die "job dir already exists: $JOB"
+  # After every other refusal and before the job directory exists, so a refused
+  # job never rewrites Cursor's config.
+  [ "$BACKEND" != "cursor" ] || run_cursor_max_mode
   mkdir -p "$JOB"
   cp "$PROMPT_FILE" "$JOB/prompt.md"
 
@@ -785,6 +820,9 @@ PY_UUID
 
   if [ -n "$NEW_SESSION_ID" ]; then
     printf 'session_id_source=assigned\n' >>"$JOB/meta"
+  fi
+  if [ -n "$CURSOR_MAX_MODE_RESET" ]; then
+    printf 'cursor_max_mode_reset=%s\n' "$CURSOR_MAX_MODE_RESET" >>"$JOB/meta"
   fi
 
   if [ -n "$WORKTREE_BRANCH" ]; then
@@ -927,6 +965,7 @@ cmd_resume() {
   local JOB_ID="${ROOT_ID}-r${ROUND}"
   JOB="$(job_dir "$JOB_ID")"
   [ -e "$JOB" ] && die "job dir already exists: $JOB"
+  [ "$BACKEND" != "cursor" ] || run_cursor_max_mode
   mkdir -p "$JOB"
   cp "$PROMPT_FILE" "$JOB/prompt.md"
   # Not on agy: given an id it cannot find, it warns, exits 0, and runs under a
@@ -947,6 +986,9 @@ cmd_resume() {
 
   if [ "$BACKEND" = "antigravity" ]; then
     printf 'resumed_session=%s\n' "$SESSION_ID" >>"$JOB/meta"
+  fi
+  if [ -n "$CURSOR_MAX_MODE_RESET" ]; then
+    printf 'cursor_max_mode_reset=%s\n' "$CURSOR_MAX_MODE_RESET" >>"$JOB/meta"
   fi
 
   if [ "$PARENT_WORKDIR" != "$REPO" ]; then
@@ -1676,6 +1718,9 @@ cmd_list() {
 [ "$#" -ge 1 ] || { usage; exit 2; }
 COMMAND="$1"; shift
 REPO="${REPO:-}"
+# Set by run_cursor_max_mode; the path of Cursor's config when a run reset it.
+CURSOR_MAX_MODE_RESET=""
+CURSOR_MAX_MODE_OUT=""
 # Working directory for the worker process: the repo, or a job's worktree.
 WORKDIR="$REPO"
 # Which CLI runs the job; submit and resume set it from config or parent meta.

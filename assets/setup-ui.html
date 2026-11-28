@@ -363,7 +363,7 @@
       <div class="config-grid">
         <section class="matrix-panel" aria-labelledby="matrixTitle">
           <div class="main-heading">
-            <div><h2 id="matrixTitle">Identities</h2><span class="identity-count" id="identityCount">3 configured</span><p>Codex models are read from your local account, Claude models use the official CLI aliases, Copilot models come from your entitlement, Cursor models from <code>cursor-agent models</code>, and Antigravity models from <code>agy models</code>. A Cursor or Antigravity model carries its own effort.</p></div>
+            <div><h2 id="matrixTitle">Identities</h2><span class="identity-count" id="identityCount">3 configured</span><p>Codex models are read from your local account, Claude models use the official CLI aliases, Copilot models come from your entitlement, Cursor models from <code>cursor-agent models</code> that run without Max Mode, and Antigravity models from <code>agy models</code>. A Cursor or Antigravity model carries its own effort.</p></div>
             <span class="current-mode" id="currentMode">Current mode: loading</span>
           </div>
           <div class="matrix" id="identities"><p class="loading-copy">Reading available models...</p></div>
@@ -560,6 +560,11 @@
       }
       return options;
     }
+    // A retained cursor slug that requires Max Mode is shown but is not a choice.
+    function cursorSlugUsable(value) {
+      const option = (state.model_options.cursor || []).find(candidate => candidate.value === value);
+      return !!option && !option.requires_max_mode;
+    }
     function modelOption(backend, value) {
       return modelCatalog(backend, value, 'existing config').find(option => option.value === value);
     }
@@ -582,7 +587,7 @@
       const ready = activeIdentities().every(identity => {
         const values = matrix[identity];
         return values.model && values.effort && (values.backend !== 'cursor'
-          || (state.model_options.cursor || []).some(option => option.value === values.model));
+          || cursorSlugUsable(values.model));
       }) && ['specMaxRounds', 'implementationMaxRounds'].every(id => capIsValid(id));
       $('previewBtn').disabled = !ready || previewLoading;
       if (!ready && !undoPreset && activeIdentities().some(identity => !matrix[identity].model))
@@ -744,11 +749,15 @@
       const control = card.querySelector('[data-field="model"]');
       const error = card.querySelector('.field-error');
       const invalid = matrix[identity].backend === 'cursor' && !control.disabled
-        && !(state.model_options.cursor || []).some(option => option.value === matrix[identity].model);
+        && !cursorSlugUsable(matrix[identity].model);
+      const needsMax = invalid && (state.model_options.cursor || [])
+        .some(option => option.value === matrix[identity].model && option.requires_max_mode);
       if (invalid) {
         control.setAttribute('aria-invalid', 'true');
         control.setAttribute('aria-describedby', `${identity}-source ${identity}-model-error`);
-        error.textContent = 'Not in `cursor-agent models`. Pick a slug from the list.';
+        error.textContent = needsMax
+          ? 'Requires Max Mode, which Handoff runs cursor jobs without. Pick another slug from the list.'
+          : 'Not in `cursor-agent models`. Pick a slug from the list.';
       } else {
         control.removeAttribute('aria-invalid');
         control.setAttribute('aria-describedby', `${identity}-source`);
@@ -784,7 +793,8 @@
           : event.target.value;
         if (field === 'backend') {
           const options = modelCatalog(event.target.value, '', '');
-          const selected = options.find(option => option.is_default) || options[0];
+          const usable = options.filter(option => !option.requires_max_mode);
+          const selected = usable.find(option => option.is_default) || usable[0];
           matrix[identity].model = selected ? selected.value : '';
           matrix[identity].model_source = selected ? selected.source : 'custom (required)';
           syncEffort(matrix[identity]);

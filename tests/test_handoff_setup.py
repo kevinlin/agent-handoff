@@ -10,6 +10,11 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
+from urllib.error import HTTPError, URLError
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import cursor_support  # noqa: E402
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -55,6 +60,10 @@ class SetupTests(unittest.TestCase):
         # A developer shell may export it. These suites copy os.environ, and a real agy must
         # never be reached: the fakes below are found on PATH instead.
         self.env.pop("HANDOFF_ANTIGRAVITY_BIN", None)
+        # Nor may a developer's Cursor login or config: they decide the token, the model
+        # API call and which cli-config.json smoke rewrites.
+        cursor_support.drop_cursor_env(self.env)
+        cursor_support.block_cursor_reach(self, handoff_setup)
         self.env.update(
             {
                 "HOME": str(self.home),
@@ -1245,6 +1254,257 @@ class CopilotSetupTests(SetupTests):
         self.assertTrue(identities["arbiter"]["verified"])
 
 
+class CursorTokenTests(unittest.TestCase):
+    """The token reader: CURSOR_AUTH_TOKEN, the macOS keychain, the Linux auth.json."""
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        cursor_support.block_cursor_reach(self, handoff_setup)
+
+    def platform(self, name):
+        patcher = mock.patch.object(sys, "platform", name)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def keychain(self, **result):
+        fake = mock.Mock(return_value=subprocess.CompletedProcess([], **result))
+        patcher = mock.patch.object(handoff_setup, "_cursor_security_run", fake)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return fake
+
+    def test_the_environment_token_wins_and_nothing_else_is_read(self):
+        self.platform("darwin")
+        fake = self.keychain(returncode=0, stdout="keychain-token\n")
+        self.assertEqual("env-token", handoff_setup.cursor_auth_token({"CURSOR_AUTH_TOKEN": " env-token \n"}))
+        fake.assert_not_called()
+
+    def test_a_blank_environment_token_falls_through_and_the_api_key_is_never_read(self):
+        self.platform("darwin")
+        fake = self.keychain(returncode=0, stdout="keychain-token\n")
+        env = {"CURSOR_AUTH_TOKEN": "  ", "CURSOR_API_KEY": "key-not-exchanged"}
+        self.assertEqual("keychain-token", handoff_setup.cursor_auth_token(env))
+        self.assertEqual(1, fake.call_count)
+
+    def test_macos_reads_the_login_item_under_a_five_second_limit(self):
+        self.platform("darwin")
+        fake = self.keychain(returncode=0, stdout="keychain-token\n")
+        env = {"PATH": "/usr/bin"}
+        self.assertEqual("keychain-token", handoff_setup.cursor_auth_token(env))
+        fake.assert_called_once_with(
+            ["security", "find-generic-password", "-s", "cursor-access-token", "-a", "cursor-user", "-w"],
+            env, 5,
+        )
+
+    def test_macos_without_a_usable_item_gives_no_token(self):
+        self.platform("darwin")
+        for label, result in (
+            ("not found", {"returncode": 44, "stdout": "", "stderr": "could not be found"}),
+            ("empty", {"returncode": 0, "stdout": "\n"}),
+        ):
+            with self.subTest(label):
+                self.keychain(**result)
+                self.assertIsNone(handoff_setup.cursor_auth_token({}))
+        for error in (subprocess.TimeoutExpired("security", 5), FileNotFoundError("security")):
+            with self.subTest(error=type(error).__name__):
+                patcher = mock.patch.object(handoff_setup, "_cursor_security_run", side_effect=error)
+                patcher.start()
+                self.addCleanup(patcher.stop)
+                self.assertIsNone(handoff_setup.cursor_auth_token({}))
+
+    def write_auth(self, directory: Path, text: str):
+        (directory / "cursor").mkdir(parents=True)
+        (directory / "cursor" / "auth.json").write_text(text, encoding="utf-8")
+
+    def test_linux_reads_access_token_from_xdg_then_home_and_never_runs_security(self):
+        self.platform("linux")
+        fake = self.keychain(returncode=0, stdout="keychain-token\n")
+        xdg, home = self.root / "xdg", self.root / "home"
+        self.write_auth(xdg, json.dumps({"accessToken": " xdg-token "}))
+        self.write_auth(home / ".config", json.dumps({"accessToken": "home-token"}))
+        self.assertEqual("xdg-token", handoff_setup.cursor_auth_token(
+            {"XDG_CONFIG_HOME": str(xdg), "HOME": str(home)}))
+        self.assertEqual("home-token", handoff_setup.cursor_auth_token({"HOME": str(home)}))
+        self.assertEqual("home-token", handoff_setup.cursor_auth_token(
+            {"XDG_CONFIG_HOME": " ", "HOME": str(home)}))
+        fake.assert_not_called()
+
+    def test_linux_gives_no_token_for_a_missing_or_unusable_auth_file(self):
+        self.platform("linux")
+        home = self.root / "home"
+        self.assertIsNone(handoff_setup.cursor_auth_token({"HOME": str(home)}))
+        for label, text in (("not json", "{"), ("array", "[]"), ("no key", "{}"),
+                            ("not a string", '{"accessToken": 5}'), ("blank", '{"accessToken": " "}')):
+            with self.subTest(label):
+                directory = self.root / label.replace(" ", "-")
+                self.write_auth(directory / ".config", text)
+                self.assertIsNone(handoff_setup.cursor_auth_token({"HOME": str(directory)}))
+
+    def test_another_platform_gives_no_token(self):
+        self.platform("win32")
+        fake = self.keychain(returncode=0, stdout="keychain-token\n")
+        self.assertIsNone(handoff_setup.cursor_auth_token({}))
+        fake.assert_not_called()
+
+    def test_the_suite_cannot_run_security_or_open_a_connection(self):
+        # block_cursor_reach is what stops a stray test: with it in place, the
+        # default seams fail loudly instead of reaching the keychain or Cursor.
+        self.platform("darwin")
+        with self.assertRaisesRegex(AssertionError, "real macOS keychain or the Cursor network"):
+            handoff_setup.cursor_auth_token({})
+        with self.assertRaisesRegex(AssertionError, "real macOS keychain or the Cursor network"):
+            handoff_setup.cursor_available_models({"CURSOR_AUTH_TOKEN": cursor_support.TOKEN})
+
+
+class CursorModelApiTests(unittest.TestCase):
+    """The model API reader: one fixed request, and a reason for every way it can fail."""
+
+    ENV = {"CURSOR_AUTH_TOKEN": cursor_support.TOKEN}
+
+    def setUp(self):
+        cursor_support.block_cursor_reach(self, handoff_setup)
+        self.api = cursor_support.install_cursor_api(self, cursor_support.CursorApi(), handoff_setup)
+
+    def read(self, env=None):
+        return handoff_setup.cursor_available_models(self.ENV if env is None else env)
+
+    def http_error(self, code):
+        return HTTPError(handoff_setup.CURSOR_MODELS_URL, code, "status", {}, io.BytesIO(b""))
+
+    def test_the_request_is_the_fixed_connect_post(self):
+        models, error = self.read()
+        self.assertEqual(("", 3), (error, len(models)))
+        (request,) = self.api.requests
+        self.assertEqual("https://api2.cursor.sh/aiserver.v1.AiService/AvailableModels",
+                         handoff_setup.CURSOR_MODELS_URL)
+        self.assertEqual(handoff_setup.CURSOR_MODELS_URL, request.full_url)
+        self.assertEqual("POST", request.get_method())
+        self.assertEqual(
+            {"Authorization": f"Bearer {cursor_support.TOKEN}", "Content-type": "application/json",
+             "Connect-protocol-version": "1"},
+            dict(request.header_items()),
+        )
+        self.assertEqual({"useModelParameters": True, "doNotUseMarkdown": True}, json.loads(request.data))
+        self.assertEqual([10], self.api.timeouts)
+
+    def test_redirects_are_refused_the_way_the_copilot_reader_refuses_them(self):
+        handler = handoff_setup._NoCursorRedirect()
+        request = handoff_setup.Request(handoff_setup.CURSOR_MODELS_URL)
+        for code in (301, 302, 303, 307, 308):
+            self.assertIsNone(handler.redirect_request(request, None, code, "moved", {}, "https://elsewhere.example/"))
+
+    def test_every_unreadable_catalogue_has_a_reason_and_none_carries_the_token(self):
+        cases = [
+            ("no token", {}, None, "no Cursor access token found", ("cursor-agent login", "CURSOR_AUTH_TOKEN")),
+            ("401", self.ENV, self.http_error(401), "refused the login (HTTP 401)", ("cursor-agent login",)),
+            ("403", self.ENV, self.http_error(403), "refused the login (HTTP 403)", ("cursor-agent login",)),
+            ("500", self.ENV, self.http_error(500), "failed (HTTP 500)", ("check your network",)),
+            ("redirect", self.ENV, self.http_error(302), "redirected the request (HTTP 302)", ("refuses",)),
+            ("timeout", self.ENV, TimeoutError("timed out"), "timed out after 10 seconds", ("check your network",)),
+            ("url timeout", self.ENV, URLError(TimeoutError("timed out")), "timed out after 10 seconds", ()),
+            ("unreachable", self.ENV, URLError("Name or service not known"), "could not reach", ("check your network",)),
+        ]
+        for label, env, failure, message, fixes in cases:
+            with self.subTest(label):
+                self.api.fail(failure)
+                with mock.patch.object(sys, "platform", "win32"):  # no keychain, no auth.json
+                    models, error = self.read(env)
+                self.assertIsNone(models)
+                self.assertIn(message, error)
+                for fix in fixes:
+                    self.assertIn(fix, error)
+                self.assertNotIn(cursor_support.TOKEN, error)
+
+    def test_a_body_that_is_not_json_or_lacks_a_models_list_is_unreadable(self):
+        for label, body, message in (
+            ("not json", b"<html>", "not JSON"),
+            ("not utf-8", b"\xff\xfe", "not JSON"),
+            ("an array", b"[]", "no `models` list"),
+            ("models missing", b"{}", "no `models` list"),
+            ("models not a list", b'{"models": {}}', "no `models` list"),
+            ("models null", b'{"models": null}', "no `models` list"),
+        ):
+            with self.subTest(label):
+                self.api.error, self.api.body = None, body
+                models, error = self.read()
+                self.assertIsNone(models)
+                self.assertIn(message, error)
+                self.assertNotIn(cursor_support.TOKEN, error)
+
+    def test_an_empty_models_list_is_readable(self):
+        self.api.body = b'{"models": []}'
+        self.assertEqual(([], ""), self.read())
+
+
+class CursorClassifierTests(unittest.TestCase):
+    """The CLI's own rule: the first variant naming the slug decides."""
+
+    variant = staticmethod(cursor_support.api_variant)
+    model = staticmethod(cursor_support.api_model)
+
+    def classify(self, models, slug="s"):
+        return handoff_setup.classify_cursor_slug(models, slug)
+
+    def test_the_first_match_decides_whichever_order_the_variants_come_in(self):
+        for label, models, expected in (
+            ("non-Max first, one model",
+             [self.model("M", [self.variant("s", max_mode=False), self.variant("s", max_mode=True)])], "non_max"),
+            ("Max first, one model",
+             [self.model("M", [self.variant("s", max_mode=True), self.variant("s", max_mode=False)])], "max"),
+            ("non-Max first, two models",
+             [self.model("A", [self.variant("s")]), self.model("B", [self.variant("s", max_mode=True)])], "non_max"),
+            ("Max first, two models",
+             [self.model("A", [self.variant("s", max_mode=True)]), self.model("B", [self.variant("s")])], "max"),
+        ):
+            with self.subTest(label):
+                self.assertEqual(expected, self.classify(models)[0])
+
+    def test_either_flag_alone_means_max(self):
+        self.assertEqual("max", self.classify([self.model("M", [self.variant("s")], non_max=False)])[0])
+        self.assertEqual("max", self.classify([self.model("M", [self.variant("s", max_mode=True)])])[0])
+        self.assertEqual("non_max", self.classify([self.model("M", [self.variant("s", max_mode=False)])])[0])
+
+    def test_an_absent_flag_is_false(self):
+        # isMaxMode absent is false (not Max); supportsNonMaxMode absent is false (Max).
+        self.assertEqual("non_max", self.classify([self.model("M", [self.variant("s")])])[0])
+        self.assertEqual("max", self.classify([self.model("M", [self.variant("s")], non_max=None)])[0])
+        self.assertEqual("max", self.classify(
+            [{"name": "M", "variants": [{"legacySlug": "s"}]}])[0])
+
+    def test_either_slug_field_matches(self):
+        self.assertEqual("non_max", self.classify(
+            [self.model("M", [self.variant("s", string_form=True)])])[0])
+        self.assertEqual("non_max", self.classify(
+            [self.model("M", [{"legacySlug": "other", "variantStringRepresentation": "s"}])])[0])
+
+    def test_the_context_is_the_matched_variants_context_parameter_upper_cased(self):
+        models = [self.model("M", [self.variant("s", context="300k"), self.variant("s", context="1m", max_mode=True)])]
+        self.assertEqual(("non_max", "300K"), self.classify(models))
+        self.assertEqual(("non_max", ""), self.classify([self.model("M", [self.variant("s")])]))
+
+    def test_a_malformed_entry_before_the_match_makes_the_slug_unclassifiable(self):
+        good = self.model("Good", [self.variant("s")])
+        for label, before in (
+            ("model not an object", "not a model"),
+            ("variants not a list", {"name": "M", "supportsNonMaxMode": True, "variants": {}}),
+            ("variant not an object", self.model("M", ["x"])),
+            ("legacySlug not a string", self.model("M", [{"legacySlug": 5}])),
+            ("variantStringRepresentation not a string", self.model("M", [{"variantStringRepresentation": []}])),
+            ("isMaxMode not a boolean", self.model("M", [{"legacySlug": "a", "isMaxMode": "false"}])),
+            ("supportsNonMaxMode not a boolean", {"name": "M", "supportsNonMaxMode": "yes", "variants": []}),
+        ):
+            with self.subTest(label):
+                self.assertEqual(("unclassifiable", ""), self.classify([before, good]))
+        self.assertEqual("non_max", self.classify([good, "not a model"])[0])
+
+    def test_a_slug_no_variant_names_is_unclassifiable(self):
+        self.assertEqual(("unclassifiable", ""), self.classify([self.model("M", [self.variant("other")])]))
+        self.assertEqual(("unclassifiable", ""), self.classify([]))
+        self.assertEqual(("unclassifiable", ""), self.classify([{"name": "auto"}]))
+
+
 # `cursor-agent models` on build 2026.09.28-64d2043, trimmed to four entries.
 CURSOR_MODELS_OUTPUT = (
     "Available models\n\n"
@@ -1272,6 +1532,12 @@ if sys.argv[1:2] == ["models"]:
         sys.exit(1)
     sys.stdout.write(__MODELS__)
     sys.exit(0)
+if os.environ.get("HANDOFF_TEST_MAXMODE_LOG"):
+    # The maxMode this run would request: the saved flag at entry.
+    with open(os.path.join(os.environ["CURSOR_CONFIG_DIR"], "cli-config.json"), encoding="utf-8") as saved:
+        seen = json.load(saved).get("maxMode")
+    with open(os.environ["HANDOFF_TEST_MAXMODE_LOG"], "a", encoding="utf-8") as record:
+        record.write(repr(seen) + "\\n")
 if os.environ.get("HANDOFF_TEST_CURSOR_STDERR"):
     sys.stderr.write(os.environ["HANDOFF_TEST_CURSOR_STDERR"] + "\\n")
     sys.exit(1)
@@ -1299,6 +1565,9 @@ class CursorSetupTests(SetupTests):
         cursor.write_text(CURSOR_FAKE, encoding="utf-8")
         cursor.chmod(0o755)
         self.env["HANDOFF_TEST_CURSOR_ARGS"] = str(self.cursor_args_log)
+        # The model API is a fake that answers for the three slugs the fake CLI lists.
+        self.env["CURSOR_AUTH_TOKEN"] = cursor_support.TOKEN
+        self.cursor_api = cursor_support.install_cursor_api(self, cursor_support.CursorApi(), handoff_setup)
 
     def cursor_choices(self, model="gpt-5.4-mini-low", effort="model"):
         return {
@@ -1436,6 +1705,94 @@ class CursorSetupTests(SetupTests):
         self.assertEqual(1, status)
         self.assertIn("cursor-agent login", error)
         self.assertEqual(["models"], self.cursor_calls())
+
+    def paid_runs(self):
+        """The `-p` invocations the fake CLI saw: the smoke runs that cost a request."""
+
+        return [line for line in self.cursor_calls() if line.startswith("-p")]
+
+    def use_cursor_config(self, text):
+        config_dir = self.root / "cursor-config"
+        config_dir.mkdir(exist_ok=True)
+        self.env["CURSOR_CONFIG_DIR"] = str(config_dir)
+        self.maxmode_log = self.root / "maxmode.log"
+        self.env["HANDOFF_TEST_MAXMODE_LOG"] = str(self.maxmode_log)
+        config = config_dir / "cli-config.json"
+        config.write_text(text, encoding="utf-8")
+        return config
+
+    def test_smoke_passes_a_slug_that_runs_without_max_mode_and_says_so(self):
+        self.assertEqual(0, self.run_cli(*self.custom_args(self.cursor_choices()))[0])
+        status, output, error = self.smoke()
+        self.assertEqual((0, ""), (status, error))
+        self.assertIn(
+            "fast_worker: PASS (slug in cursor-agent models, runs without Max Mode, run accepted by Cursor)",
+            output)
+        self.assertEqual(1, len(self.cursor_api.requests))
+
+    def test_smoke_refuses_a_slug_that_requires_max_mode_before_any_paid_run(self):
+        self.assertEqual(0, self.run_cli(*self.custom_args(self.cursor_choices(model="claude-opus-5-5-high")))[0])
+        status, _, error = self.smoke()
+        self.assertEqual(1, status)
+        self.assertIn(
+            "claude-opus-5-5-high requires Cursor Max Mode, and Handoff runs cursor jobs with Max Mode off; "
+            "name a slug the setup wizard offers", error)
+        self.assertEqual([], self.paid_runs())
+        self.assertFalse(self.configured()["fast_worker"]["verified"])
+
+    def test_smoke_refuses_a_slug_it_cannot_classify_before_any_paid_run(self):
+        # composer-2.5 is in `cursor-agent models` but no variant in the API names it.
+        self.cursor_api.models = [m for m in self.cursor_api.models if m["name"] != "Composer 2.5"]
+        self.assertEqual(0, self.run_cli(*self.custom_args(self.cursor_choices(model="composer-2.5")))[0])
+        status, _, error = self.smoke()
+        self.assertEqual(1, status)
+        self.assertIn(
+            "composer-2.5 cannot be classified from Cursor's model API (no variant names it, or an entry "
+            "has an unexpected shape), so it is treated as requiring Max Mode; "
+            "name a slug the setup wizard offers", error)
+        self.assertEqual([], self.paid_runs())
+
+    def test_smoke_names_the_fix_when_the_model_api_cannot_be_read_and_makes_no_paid_run(self):
+        self.assertEqual(0, self.run_cli(*self.custom_args(self.cursor_choices()))[0])
+        self.cursor_api.fail(HTTPError(handoff_setup.CURSOR_MODELS_URL, 401, "Unauthorized", {}, io.BytesIO(b"")))
+        status, _, error = self.smoke()
+        self.assertEqual(1, status)
+        self.assertIn("Cursor's model API refused the login (HTTP 401); run `cursor-agent login`", error)
+        self.assertNotIn(cursor_support.TOKEN, error)
+        self.assertEqual([], self.paid_runs())
+
+    def test_membership_comes_before_the_model_api(self):
+        self.assertEqual(0, self.run_cli(*self.custom_args(self.cursor_choices(model="gpt-5.4-mini")))[0])
+        self.smoke()
+        self.assertEqual([], self.cursor_api.requests)
+
+    def test_smoke_turns_a_saved_max_mode_off_before_the_paid_run(self):
+        config = self.use_cursor_config(json.dumps(
+            {"maxMode": True, "maxModeAutoEnabled": True, "model": {"n": 1}}, indent=2) + "\n")
+        self.assertEqual(0, self.run_cli(*self.custom_args(self.cursor_choices()))[0])
+        status, _, error = self.smoke()
+        self.assertEqual((0, ""), (status, error))
+        self.assertEqual(["False"], self.maxmode_log.read_text().split())
+        self.assertEqual({"maxMode": False, "maxModeAutoEnabled": False, "model": {"n": 1}},
+                         json.loads(config.read_text()))
+        self.assertEqual(1, len(self.paid_runs()))
+
+    def test_smoke_leaves_the_config_alone_when_the_slug_is_refused(self):
+        text = json.dumps({"maxMode": True}, indent=2) + "\n"
+        config = self.use_cursor_config(text)
+        self.assertEqual(0, self.run_cli(*self.custom_args(self.cursor_choices(model="claude-opus-5-5-high")))[0])
+        self.assertEqual(1, self.smoke()[0])
+        self.assertEqual(text, config.read_text())
+
+    def test_smoke_refuses_when_the_reset_does_and_makes_no_paid_run(self):
+        config = self.use_cursor_config("{not json")
+        self.assertEqual(0, self.run_cli(*self.custom_args(self.cursor_choices()))[0])
+        status, _, error = self.smoke()
+        self.assertEqual(1, status)
+        self.assertIn(f"{config} is not valid JSON", error)
+        self.assertEqual([], self.paid_runs())
+        self.assertEqual("{not json", config.read_text())
+        self.assertFalse(self.configured()["fast_worker"]["verified"])
 
     def test_terminal_wizard_names_five_backends_and_fills_cursor_effort(self):
         from unittest.mock import call, patch

@@ -18,6 +18,8 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
+from urllib.error import HTTPError
+from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
@@ -32,6 +34,14 @@ if SPEC is None or SPEC.loader is None:  # pragma: no cover - installation failu
 handoff_config = importlib.util.module_from_spec(SPEC)
 sys.modules[SPEC.name] = handoff_config
 SPEC.loader.exec_module(handoff_config)
+
+MAX_MODE_SCRIPT = SCRIPT_DIR / "cursor-max-mode.py"
+MAX_MODE_SPEC = importlib.util.spec_from_file_location("cursor_max_mode", MAX_MODE_SCRIPT)
+if MAX_MODE_SPEC is None or MAX_MODE_SPEC.loader is None:  # pragma: no cover - installation failure
+    raise RuntimeError(f"cannot load {MAX_MODE_SCRIPT}")
+cursor_max_mode = importlib.util.module_from_spec(MAX_MODE_SPEC)
+sys.modules[MAX_MODE_SPEC.name] = cursor_max_mode
+MAX_MODE_SPEC.loader.exec_module(cursor_max_mode)
 
 IDENTITIES = handoff_config.IDENTITIES
 CORE_IDENTITIES = handoff_config.CORE_IDENTITIES
@@ -53,6 +63,11 @@ CURSOR_EFFORTS = ("model",)
 CURSOR_LOGIN_FIX = (
     "run `cursor-agent login`, or set HANDOFF_CURSOR_BIN to the Cursor CLI, then try again"
 )
+# The fixed endpoint the Cursor CLI itself reads its model catalogue from. It is
+# the only place the Max Mode flags are published (research section 13).
+CURSOR_MODELS_URL = "https://api2.cursor.sh/aiserver.v1.AiService/AvailableModels"
+CURSOR_TOKEN_FIX = "run `cursor-agent login` (or set CURSOR_AUTH_TOKEN), then try again"
+CURSOR_NETWORK_FIX = "check your network, then try again"
 # agy has a real --effort flag, but it cannot be a routing field: the catalogue
 # ids carry the effort (gemini-3.8-flash-low), an id plus --effort is refused
 # before a session (MCONFLICT, MMAX), and Claude ids refuse the flag outright
@@ -284,6 +299,159 @@ def cursor_catalogue(binary: str, env: Mapping[str, str]) -> Tuple[List[Tuple[st
     if not models:
         return [], f"cursor-agent models listed no models; {CURSOR_LOGIN_FIX}"
     return models, ""
+
+
+def _cursor_security_run(command: Sequence[str], env: Mapping[str, str], timeout: int):
+    """Seam for the one macOS keychain read; tests replace it."""
+
+    return subprocess.run(
+        list(command), env=dict(env), text=True, capture_output=True, check=False, timeout=timeout,
+    )
+
+
+def cursor_auth_token(env: Mapping[str, str]) -> Optional[str]:
+    """The Cursor access token, in the CLI's own precedence, or None.
+
+    ``CURSOR_AUTH_TOKEN``; then on macOS the keychain item the login wrote,
+    under a 5-second limit; then on Linux ``accessToken`` in ``auth.json``.
+    The token stays in memory and goes only to ``CURSOR_MODELS_URL``.
+    """
+
+    token = (env.get("CURSOR_AUTH_TOKEN") or "").strip()
+    if token:
+        return token
+    if sys.platform == "darwin":
+        try:
+            result = _cursor_security_run(
+                ["security", "find-generic-password", "-s", "cursor-access-token",
+                 "-a", "cursor-user", "-w"],
+                env, 5,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+        found = (result.stdout or "").strip()
+        return found if result.returncode == 0 and found else None
+    if sys.platform.startswith("linux"):
+        xdg = (env.get("XDG_CONFIG_HOME") or "").strip()
+        home = (env.get("HOME") or "").strip() or str(Path.home())
+        base = Path(xdg) if xdg else Path(home) / ".config"
+        try:
+            data = json.loads((base / "cursor" / "auth.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        found = data.get("accessToken") if isinstance(data, dict) else None
+        return found.strip() if isinstance(found, str) and found.strip() else None
+    return None
+
+
+class _NoCursorRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        # urllib forwards Authorization on redirects, even to another host.
+        # The model API has one fixed endpoint; fail closed if it moves.
+        return None
+
+
+_cursor_urlopen = build_opener(_NoCursorRedirect()).open
+
+
+def cursor_available_models(env: Mapping[str, str]) -> Tuple[Optional[List[Any]], str]:
+    """Read Cursor's model API: (``models`` list, error).
+
+    The error is empty on success and otherwise names the fix. No message
+    carries the token. Any failure makes the whole catalogue unreadable.
+    """
+
+    token = cursor_auth_token(env)
+    if not token:
+        return None, f"no Cursor access token found; {CURSOR_TOKEN_FIX}"
+    request = Request(
+        CURSOR_MODELS_URL,
+        data=json.dumps({"useModelParameters": True, "doNotUseMarkdown": True}).encode("utf-8"),
+        headers={
+            "Authorization": f"Bearer {token}",
+            "Content-Type": "application/json",
+            "Connect-Protocol-Version": "1",
+        },
+        method="POST",
+    )
+    try:
+        with _cursor_urlopen(request, timeout=10) as response:
+            payload = json.loads(response.read().decode("utf-8"))
+    except HTTPError as error:
+        code = error.code
+        error.close()
+        if code in (401, 403):
+            return None, f"Cursor's model API refused the login (HTTP {code}); {CURSOR_TOKEN_FIX}"
+        if 300 <= code < 400:
+            return None, (f"Cursor's model API redirected the request (HTTP {code}), "
+                          f"which Handoff refuses; {CURSOR_NETWORK_FIX}")
+        return None, f"Cursor's model API failed (HTTP {code}); {CURSOR_NETWORK_FIX}"
+    except OSError as error:
+        reason = getattr(error, "reason", error)
+        if isinstance(reason, TimeoutError):
+            return None, f"Cursor's model API timed out after 10 seconds; {CURSOR_NETWORK_FIX}"
+        return None, f"could not reach Cursor's model API; {CURSOR_NETWORK_FIX}"
+    except ValueError:
+        return None, "Cursor's model API returned a body that is not JSON; try again later"
+    models = payload.get("models") if isinstance(payload, dict) else None
+    if not isinstance(models, list):
+        return None, "Cursor's model API returned no `models` list; try again later"
+    return models, ""
+
+
+def _cursor_bool(container: Mapping[str, Any], key: str) -> Optional[bool]:
+    """A protobuf-JSON boolean: absent is False, a non-boolean is None (unreadable)."""
+
+    value = container.get(key, False)
+    return value if isinstance(value, bool) else None
+
+
+def _cursor_variant_context(variant: Mapping[str, Any]) -> str:
+    """The variant's ``context`` parameter (such as ``300k``), upper-cased, or ``""``."""
+
+    values = variant.get("parameterValues")
+    if isinstance(values, dict):
+        values = [{"id": key, "value": value} for key, value in values.items()]
+    if not isinstance(values, list):
+        return ""
+    for item in values:
+        if isinstance(item, dict) and item.get("id") == "context" and isinstance(item.get("value"), str):
+            return item["value"].strip().upper()
+    return ""
+
+
+def classify_cursor_slug(models: Sequence[Any], slug: str) -> Tuple[str, str]:
+    """Apply the CLI's own rule: (``non_max`` | ``max`` | ``unclassifiable``, context).
+
+    Walk the models in the order the API returns them and each model's variants
+    in order; the first variant whose ``legacySlug`` or
+    ``variantStringRepresentation`` equals the slug decides. It runs without Max
+    Mode when its model has ``supportsNonMaxMode`` true and it has no
+    ``isMaxMode``. An entry met on the way with the wrong shape, or a slug no
+    variant names, is ``unclassifiable``: skipping it could pick a different
+    variant than Cursor does, and the CLI would resolve an unnamed slug through
+    saved parameters Handoff does not read. Callers treat it as Max Mode.
+    """
+
+    unclassifiable = ("unclassifiable", "")
+    for model in models:
+        if not isinstance(model, dict):
+            return unclassifiable
+        supports_non_max = _cursor_bool(model, "supportsNonMaxMode")
+        variants = model.get("variants", [])
+        if supports_non_max is None or not isinstance(variants, list):
+            return unclassifiable
+        for variant in variants:
+            if not isinstance(variant, dict):
+                return unclassifiable
+            names = [variant.get("legacySlug"), variant.get("variantStringRepresentation")]
+            is_max = _cursor_bool(variant, "isMaxMode")
+            if is_max is None or any(name is not None and not isinstance(name, str) for name in names):
+                return unclassifiable
+            if slug in names:
+                verdict = "non_max" if supports_non_max and not is_max else "max"
+                return verdict, _cursor_variant_context(variant)
+    return unclassifiable
 
 
 def is_antigravity_bin(path: str, env: Mapping[str, str]) -> bool:
@@ -1386,10 +1554,12 @@ def validate_cursor_model(
     *,
     cwd: Path,
 ) -> Tuple[bool, str]:
-    """Smoke one cursor slug: catalogue membership, then one real run.
+    """Smoke one cursor slug: membership, Max Mode check, flag reset, then one real run.
 
     Membership is free and comes first: Cursor accepts a base name outside the
-    catalogue and quietly runs a variant it picks. The run costs one small
+    catalogue and quietly runs a variant it picks. A slug that needs Max Mode, or
+    that Cursor's model API cannot classify, is refused next at no cost, and the
+    saved Max Mode flag is turned off before the paid run. The run costs one small
     request when the slug is usable; Cursor refuses an unusable one before any
     session, at no cost, and its stderr is returned verbatim because it lists
     the models the account can use. ``--mode ask`` makes the run read-only; it
@@ -1405,6 +1575,25 @@ def validate_cursor_model(
             f"{model} is not in `cursor-agent models`; name a slug the catalogue "
             "lists (Cursor resolves a base name to a variant without saying so)"
         )
+    models, error = cursor_available_models(env)
+    if error:
+        return False, error
+    verdict, _ = classify_cursor_slug(models or [], model)
+    if verdict == "max":
+        return False, (
+            f"{model} requires Cursor Max Mode, and Handoff runs cursor jobs with Max Mode off; "
+            "name a slug the setup wizard offers"
+        )
+    if verdict != "non_max":
+        return False, (
+            f"{model} cannot be classified from Cursor's model API (no variant names it, or an "
+            "entry has an unexpected shape), so it is treated as requiring Max Mode; "
+            "name a slug the setup wizard offers"
+        )
+    try:
+        cursor_max_mode.reset_off(env)
+    except cursor_max_mode.MaxModeError as error:
+        return False, str(error)
     command = [
         binary, "-p",
         "This is a configuration smoke test. Reply with exactly "
@@ -1781,7 +1970,7 @@ def smoke(args: argparse.Namespace, env: Mapping[str, str]) -> int:
                     print(f"{identity}: FAIL\n{detail}", file=sys.stderr)
                     continue
                 successes.append(identity)
-                print(f"{identity}: PASS (slug in cursor-agent models, run accepted by Cursor)")
+                print(f"{identity}: PASS (slug in cursor-agent models, runs without Max Mode, run accepted by Cursor)")
                 continue
             if configured[identity]["backend"] == "antigravity":
                 # The dry-run above only exercises Handoff's own argument

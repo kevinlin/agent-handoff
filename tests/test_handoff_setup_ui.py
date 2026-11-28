@@ -16,7 +16,10 @@ from http.client import HTTPException
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest import mock
 from pathlib import Path
-from urllib.error import URLError
+from urllib.error import HTTPError, URLError
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import cursor_support  # noqa: E402
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -132,6 +135,14 @@ class SetupUITests(unittest.TestCase):
         self.env.pop("HANDOFF_CURSOR_BIN", None)
         self.env.pop("HANDOFF_COPILOT_BIN", None)
         self.env.pop("HANDOFF_ANTIGRAVITY_BIN", None)
+        # A developer's Cursor login and config never reach a test. The keychain read
+        # and the model API are the two seams: nothing here runs `security` or opens a
+        # connection, and a page that lists Cursor models reads a fake API.
+        cursor_support.drop_cursor_env(self.env)
+        cursor_support.block_cursor_reach(self, handoff_setup_ui.engine)
+        self.env["CURSOR_AUTH_TOKEN"] = cursor_support.TOKEN
+        self.cursor_api = cursor_support.install_cursor_api(
+            self, cursor_support.CursorApi(), handoff_setup_ui.engine)
         # No test reaches npm or cursor.com: a test that needs a release
         # version patches this itself, and the lookups are tested through
         # _release_urlopen instead.
@@ -962,7 +973,7 @@ if [ "$1" = "models" ]; then
     printf '%s\\n' "$HANDOFF_TEST_CURSOR_MODELS_ERROR" >&2
     exit 1
   fi
-  printf 'Available models\\n\\nauto - Auto (default)\\ngpt-5.4-mini-low - GPT-5.4 Mini Low\\ncomposer-2.5 - Composer 2.5\\n\\nTip: use --model <id> to switch.\\n'
+  printf 'Available models\\n\\nauto - Auto (default)\\ngpt-5.4-mini-low - GPT-5.4 Mini Low\\nclaude-opus-5-5-high - Claude Opus 5.5 1M High\\ncomposer-2.5 - Composer 2.5\\n\\nTip: use --model <id> to switch.\\n'
   exit 0
 fi
 exit 0
@@ -1016,9 +1027,15 @@ class CursorSetupUITests(SetupUITests):
         state = self.state()
         # `--version` reads the installed release; `models` reads the catalogue.
         self.assertEqual(["--version", "models"], sorted(self.cursor_calls()))
+        # ... plus exactly one model API request, which classifies the slugs.
+        self.assertEqual(1, len(self.cursor_api.requests))
+        self.assertEqual(handoff_setup_ui.engine.CURSOR_MODELS_URL, self.cursor_api.requests[0].full_url)
         options = state["model_options"]["cursor"]
+        # Only the slugs that run without Max Mode: claude-opus-5-5-high needs it, and auto is never offered.
         self.assertEqual(["gpt-5.4-mini-low", "composer-2.5"], [o["value"] for o in options])
         self.assertEqual("GPT-5.4 Mini Low", options[0]["label"])
+        self.assertEqual("Composer 2.5 (runs at 200K)", options[1]["label"])
+        self.assertNotIn("requires_max_mode", {key for option in options for key in option})
         self.assertEqual({"cursor-agent models"}, {o["source"] for o in options})
         self.assertEqual(["model"], state["efforts_by_backend"]["cursor"])
         self.assertEqual("Read from cursor-agent models", state["model_discovery"]["cursor"])
@@ -1057,18 +1074,125 @@ class CursorSetupUITests(SetupUITests):
         self.assertEqual([], state["model_options"]["cursor"])
         self.assertIn("cursor-agent login", state["model_discovery"]["cursor"])
 
-    def test_a_retained_slug_is_kept_marked_and_a_failure_still_shows(self):
+    def write_retained(self, slug="gpt-5.2-retired"):
         config = self.repo / ".handoff" / "config.toml"
-        config.parent.mkdir()
-        config.write_text(RETAINED_CURSOR_CONFIG, encoding="utf-8")
+        config.parent.mkdir(exist_ok=True)
+        config.write_text(RETAINED_CURSOR_CONFIG.replace("gpt-5.2-retired", slug), encoding="utf-8")
+
+    def api_down(self):
+        self.cursor_api.fail(HTTPError(
+            handoff_setup_ui.engine.CURSOR_MODELS_URL, 401, "Unauthorized", {}, io.BytesIO(b"")))
+
+    def test_a_retained_slug_is_kept_marked_and_a_failure_still_shows(self):
+        # The API cannot be read, so nothing is known about the slug: today's retention.
+        self.write_retained()
+        self.api_down()
         kept = {o["value"]: o for o in self.state()["model_options"]["cursor"]}
         self.assertEqual("Not in the current catalogue", kept["gpt-5.2-retired"]["label"])
         self.assertEqual(["model"], kept["gpt-5.2-retired"]["efforts"])
+        self.assertNotIn("requires_max_mode", kept["gpt-5.2-retired"])
         self.env["HANDOFF_TEST_CURSOR_MODELS_ERROR"] = "Error: Authentication required."
         state = self.state()
         self.assertEqual(["gpt-5.2-retired"], [o["value"] for o in state["model_options"]["cursor"]])
         self.assertTrue(state["model_discovery_failed"]["cursor"])
         self.assertIn("cursor-agent login", state["model_discovery"]["cursor"])
+
+    def test_an_unreadable_model_api_offers_no_cursor_model_and_shows_why(self):
+        for label, failure, fix in (
+            ("401", HTTPError("u", 401, "Unauthorized", {}, io.BytesIO(b"")), "cursor-agent login"),
+            ("500", HTTPError("u", 500, "Server Error", {}, io.BytesIO(b"")), "check your network"),
+            ("timeout", TimeoutError("timed out"), "timed out after 10 seconds"),
+        ):
+            with self.subTest(label):
+                self.cursor_api.fail(failure)
+                state = self.state()
+                self.assertEqual([], state["model_options"]["cursor"])
+                self.assertTrue(state["model_discovery_failed"]["cursor"])
+                self.assertIn("Cursor's Max Mode flags could not be read", state["model_discovery"]["cursor"])
+                self.assertIn(fix, state["model_discovery"]["cursor"])
+                self.assertNotIn(cursor_support.TOKEN, json.dumps(state))
+        self.env.pop("CURSOR_AUTH_TOKEN")
+        # No env token: the keychain has no item (macOS) and HOME holds no auth.json (Linux).
+        no_item = subprocess.CompletedProcess([], 44, "", "could not be found")
+        with mock.patch.object(handoff_setup_ui.engine, "_cursor_security_run", return_value=no_item):
+            state = self.state()
+        self.assertEqual([], state["model_options"]["cursor"])
+        self.assertIn("no Cursor access token found", state["model_discovery"]["cursor"])
+
+    def test_an_api_with_no_non_max_slug_offers_none_and_says_so(self):
+        self.cursor_api.models = [cursor_support.api_model(
+            "Claude Opus 5.5", [cursor_support.api_variant("claude-opus-5-5-high")], non_max=False)]
+        state = self.state()
+        self.assertEqual([], state["model_options"]["cursor"])
+        self.assertTrue(state["model_discovery_failed"]["cursor"])
+        self.assertIn("no slug that runs without Max Mode", state["model_discovery"]["cursor"])
+
+    def test_a_retained_slug_that_requires_max_mode_is_shown_marked_and_refused(self):
+        for slug, reason in (
+            ("claude-opus-5-5-high", "Max-only"),
+            ("gpt-5.2-retired", "unclassifiable: no variant names it"),
+        ):
+            with self.subTest(reason):
+                self.write_retained(slug)
+                state = self.state()
+                kept = {o["value"]: o for o in state["model_options"]["cursor"]}
+                self.assertEqual(["gpt-5.4-mini-low", "composer-2.5", slug], list(kept))
+                self.assertTrue(kept[slug]["requires_max_mode"])
+                self.assertEqual("Requires Max Mode", kept[slug]["label"])
+                self.assertEqual(["model"], kept[slug]["efforts"])
+                self.assertNotIn("requires_max_mode", kept["gpt-5.4-mini-low"])
+                self.assertEqual(slug, state["initial_matrix"]["fast_worker"]["model"])
+                controller = handoff_setup_ui.SetupController(self.repo, self.env)
+                raw = self.cursor_payload(model=slug)
+                raw["mode"] = "custom"
+                expected = (f"model {slug} for fast_worker requires Cursor Max Mode, and Handoff runs cursor "
+                            "jobs with Max Mode off; pick a model the list offers")
+                for action in (
+                    lambda: handoff_setup_ui.normalize_payload(
+                        raw, repo=self.repo, env=self.env, model_options=state["model_options"]),
+                    lambda: controller.preview(raw),
+                    lambda: controller.apply(raw),
+                ):
+                    with self.assertRaises(handoff_setup_ui.UIError) as refusal:
+                        action()
+                    self.assertEqual(expected, str(refusal.exception))
+                self.assertEqual(RETAINED_CURSOR_CONFIG.replace("gpt-5.2-retired", slug),
+                                 (self.repo / ".handoff" / "config.toml").read_text(encoding="utf-8"))
+
+    def test_a_retained_slug_the_api_classifies_as_runnable_is_kept_as_before_and_accepted(self):
+        self.cursor_api.models.append(cursor_support.api_model(
+            "GPT-5.2", [cursor_support.api_variant("gpt-5.2-retired")]))
+        self.write_retained()
+        state = self.state()
+        kept = {o["value"]: o for o in state["model_options"]["cursor"]}
+        self.assertEqual("Not in the current catalogue", kept["gpt-5.2-retired"]["label"])
+        self.assertNotIn("requires_max_mode", kept["gpt-5.2-retired"])
+        controller = handoff_setup_ui.SetupController(self.repo, self.env)
+        raw = self.cursor_payload(model="gpt-5.2-retired")
+        self.assertTrue(controller.preview(raw)["ok"])
+
+    def test_a_retained_slug_unclassified_because_the_api_was_down_still_passes_preview(self):
+        self.write_retained("claude-opus-5-5-high")
+        self.api_down()
+        controller = handoff_setup_ui.SetupController(self.repo, self.env)
+        self.assertNotIn(
+            "requires_max_mode", {k for o in controller.state()["model_options"]["cursor"] for k in o})
+        raw = self.cursor_payload(model="claude-opus-5-5-high")
+        result = controller.preview(raw)
+        self.assertTrue(result["ok"], result)
+
+    def test_the_page_does_not_treat_a_max_mode_slug_as_ready_or_valid(self):
+        source = PAGE.read_text(encoding="utf-8")
+        self.assertIn(
+            "return !!option && !option.requires_max_mode;", source)
+        # Readiness, the field's validity and the default model on a backend change all go
+        # through the same check, so a retained Max-only slug can never enable Preview.
+        self.assertIn("|| cursorSlugUsable(values.model));", source)
+        self.assertIn("&& !cursorSlugUsable(matrix[identity].model);", source)
+        self.assertIn("option.value === matrix[identity].model && option.requires_max_mode", source)
+        self.assertIn("Requires Max Mode, which Handoff runs cursor jobs without.", source)
+        self.assertIn("options.filter(option => !option.requires_max_mode)", source)
+        self.assertIn("that run without Max Mode", source)
 
     def test_the_page_wires_the_cursor_backend(self):
         source = PAGE.read_text(encoding="utf-8")
@@ -1805,11 +1929,15 @@ class RetiredSectionSetupUITests(unittest.TestCase):
     def test_a_filled_cursor_model_outside_the_catalogue_stays_selectable(self):
         retired = 'backend = "cursor"\nmodel = "gpt-5.2-retired"\neffort = "model"\n'
         self.write_config(v312_config(f"[e2e_specifier]\n{retired}\n"))
+        # With the model API unreadable the slug cannot be classified, and keeps the
+        # retention that lets a page opened offline rewrite a working config.
+        self.cursor_api.fail(HTTPError(
+            handoff_setup_ui.engine.CURSOR_MODELS_URL, 401, "Unauthorized", {}, io.BytesIO(b"")))
         state = self.state()
         kept = {option["value"]: option for option in state["model_options"]["cursor"]}
         self.assertEqual("Not in the current catalogue", kept["gpt-5.2-retired"]["label"])
         self.assertEqual(["model"], kept["gpt-5.2-retired"]["efforts"])
-        self.assertIn("gpt-5.4-mini-low", kept)
+        self.assertEqual(["gpt-5.2-retired"], list(kept))
         self.assertEqual("gpt-5.2-retired", state["initial_matrix"]["e2e_tester"]["model"])
         controller = handoff_setup_ui.SetupController(self.repo, self.env)
         # The page can submit it: normalize_payload refuses a Cursor slug that is not offered.

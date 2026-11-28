@@ -101,6 +101,10 @@ def make_env(root: Path, codex_body: str, claude_body: str | None = None) -> dic
 
     env = os.environ.copy()
     env.pop("HANDOFF_CLAUDE_PERMISSION_MODE", None)
+    # A developer's own Cursor settings must never reach a test: they decide which
+    # cli-config.json the max-mode helper reads and rewrites.
+    for name in ("CURSOR_CONFIG_DIR", "CURSOR_AUTH_TOKEN", "CURSOR_API_KEY"):
+        env.pop(name, None)
     env.update({"HOME": str(root / "home"), "XDG_CONFIG_HOME": str(root / "xdg")})
     for name, body in (("codex", codex_body), ("claude", claude_body or codex_body)):
         env[f"HANDOFF_{name.upper()}_BIN"] = str(write_fake(root / name, body))
@@ -1674,6 +1678,11 @@ class CursorWorktreeTests(BackendLifecycle, unittest.TestCase):
         return not any((self.repo / ".handoff" / "jobs").glob("job-*"))
 
     def test_fresh_and_resume_command_lines(self):
+        config = Path(self.env["XDG_CONFIG_HOME"]) / "cursor" / "cli-config.json"
+        config.parent.mkdir(parents=True)
+        original = {"authInfo": {"email": "a@b.c"}, "maxMode": True, "model": {"name": "m"},
+                    "maxModeAutoEnabled": True, "permissions": {"deny": ["Shell(rm)"]}}
+        config.write_text(json.dumps(original, indent=2) + "\n", encoding="utf-8")
         job_id = self.submit("--model", "gpt-5.4-mini-low")
         run_sh = self.exec_line(job_id)
         self.assertIn('cd "$WORKDIR"\n', run_sh)
@@ -1695,11 +1704,19 @@ class CursorWorktreeTests(BackendLifecycle, unittest.TestCase):
         )
         self.assertEqual(self.MODEL, self.read_meta(round_id)["model"])
         self.assertNotIn("--workspace", run_sh)
-        # R3.5: Handoff writes nothing into Cursor's own configuration.
+        # R3.5: the command lines carry no Cursor config path and the repo gets no
+        # .cursor. Handoff's one write to cli-config.json is the two max-mode keys,
+        # made by the helper before the launch, not by run.sh.
         for text in (self.exec_line(job_id), run_sh):
             self.assertNotIn(".cursor", text)
             self.assertNotIn("CURSOR_CONFIG_DIR", text)
         self.assertFalse((self.repo / ".cursor").exists())
+        after = json.loads(config.read_text(encoding="utf-8"))
+        self.assertEqual(list(original), list(after))
+        self.assertEqual(
+            {"maxMode", "maxModeAutoEnabled"}, {key for key in original if after[key] != original[key]})
+        self.assertEqual({"maxMode": False, "maxModeAutoEnabled": False},
+                         {key: after[key] for key in ("maxMode", "maxModeAutoEnabled")})
 
     def test_resume_of_a_resume_uses_its_parent_slug(self):
         slug = "claude-sonnet-5-5-high"
@@ -1953,6 +1970,203 @@ class CursorWorktreeTests(BackendLifecycle, unittest.TestCase):
         for command in ("status", "result"):
             output = self.delegate(command, job.name, "--repo", str(self.repo))
             self.assertNotIn("context_window:", output.stdout)
+
+    # What the fake cursor-agent runs at entry: it records the maxMode the saved
+    # config holds at that moment, which is what a real run would request.
+    MAX_MODE_RECORDER = """python3 - <<'PY'
+import json, os
+with open(os.path.join(os.environ["CURSOR_CONFIG_DIR"], "cli-config.json"), encoding="utf-8") as handle:
+    seen = json.load(handle).get("maxMode")
+with open(os.environ["HANDOFF_TEST_MAXMODE_LOG"], "a", encoding="utf-8") as log:
+    log.write(repr(seen) + "\\n")
+PY
+exit 0
+"""
+
+    def use_cursor_config(self, text: str) -> Path:
+        """Point the Cursor process at a scratch config and swap in the recording worker."""
+
+        config_dir = self.root / "cursor-config"
+        config_dir.mkdir(exist_ok=True)
+        self.env["CURSOR_CONFIG_DIR"] = str(config_dir)
+        self.env["HANDOFF_TEST_MAXMODE_LOG"] = str(self.root / "maxmode.log")
+        write_fake(Path(self.env["HANDOFF_CURSOR_BIN"]),
+                   version_shim("2026.09.28-64d2043") + self.MAX_MODE_RECORDER)
+        config = config_dir / "cli-config.json"
+        config.write_text(text, encoding="utf-8")
+        return config
+
+    def seen_max_mode(self) -> list[str]:
+        log = self.root / "maxmode.log"
+        return log.read_text(encoding="utf-8").split() if log.exists() else []
+
+    SAVED_MAX_MODE = json.dumps(
+        {"authInfo": {"email": "a@b.c"}, "maxMode": True, "maxModeAutoEnabled": True, "model": {"n": 1}},
+        indent=2) + "\n"
+    SAVED_OFF = json.dumps({"maxMode": False, "maxModeAutoEnabled": True, "model": {"n": 1}}, indent=2) + "\n"
+
+    def test_submit_and_resume_start_the_worker_with_max_mode_off_and_record_the_reset(self):
+        config = self.use_cursor_config(self.SAVED_MAX_MODE)
+        result = self.submit_raw()
+        self.assertEqual(0, result.returncode, result.stderr)
+        job_id = result.stdout.strip()
+        self.assertEqual(
+            1, len([line for line in result.stderr.splitlines() if str(config) in line]), result.stderr)
+        self.assertIn(f"turned Cursor's saved Max Mode off in {config}", result.stderr)
+        self.finish(job_id)
+        self.assertEqual(["False"], self.seen_max_mode())
+        self.assertEqual(str(config), self.read_meta(job_id)["cursor_max_mode_reset"])
+        saved = json.loads(config.read_text(encoding="utf-8"))
+        self.assertEqual((False, False, {"n": 1}), (saved["maxMode"], saved["maxModeAutoEnabled"], saved["model"]))
+        self.assertEqual("a@b.c", saved["authInfo"]["email"])
+
+        config.write_text(self.SAVED_MAX_MODE, encoding="utf-8")
+        resumed = self.resume(job_id)
+        self.assertEqual(0, resumed.returncode, resumed.stderr)
+        round_id = resumed.stdout.strip()
+        self.assertIn(f"turned Cursor's saved Max Mode off in {config}", resumed.stderr)
+        self.finish(round_id)
+        self.assertEqual(["False", "False"], self.seen_max_mode())
+        self.assertEqual(str(config), self.read_meta(round_id)["cursor_max_mode_reset"])
+
+    def test_a_flag_that_is_already_off_writes_nothing_and_records_nothing(self):
+        config = self.use_cursor_config(self.SAVED_OFF)
+        before = config.read_bytes()
+        result = self.submit_raw()
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertNotIn("Max Mode off in", result.stderr)
+        job_id = result.stdout.strip()
+        self.finish(job_id)
+        resumed = self.resume(job_id)
+        self.assertEqual(0, resumed.returncode, resumed.stderr)
+        self.assertNotIn("Max Mode off in", resumed.stderr)
+        self.finish(resumed.stdout.strip())
+        self.assertEqual(before, config.read_bytes())
+        self.assertEqual(["False", "False"], self.seen_max_mode())
+        for identifier in (job_id, resumed.stdout.strip()):
+            self.assertNotIn("cursor_max_mode_reset", self.read_meta(identifier))
+            self.assertNotIn("cursor_max_mode_reset", (self.job_dir(identifier) / "meta").read_text())
+
+    def test_every_other_refusal_leaves_a_saved_true_untouched(self):
+        # The hold needs a finished job whose init shows Max Mode, and the resume
+        # collision needs the next round's directory, so both come first.
+        config = self.use_cursor_config(self.SAVED_OFF)
+        slug = "fixture"
+        held_id = self.configured_submit("default", "--label", "held")
+        parent_id = self.submit("--model", "another-slug", "--label", "parent")
+        held = self.finish(held_id)
+        parent = self.finish(parent_id)
+        (held / "log.jsonl").write_text(self.MAX_INIT + "\n", encoding="utf-8")
+        (parent.parent / f"{parent_id}-r2").mkdir()
+        config.write_text(self.SAVED_MAX_MODE, encoding="utf-8")
+        before = config.read_bytes()
+        cases = [
+            ("empty model", lambda: self.bare_submit("--backend", "cursor", "--model", ""), "model is empty"),
+            ("bracket model",
+             lambda: self.bare_submit("--backend", "cursor", "--model", self.BRACKET_MODEL), "bracket form"),
+            ("held slug", lambda: self.bare_submit("--backend", "cursor", "--model", slug), "is held on build"),
+            ("held slug on resume", lambda: self.resume(held_id), "is held on build"),
+            ("resume collision", lambda: self.resume(parent_id), "job dir already exists"),
+        ]
+        for label, run, message in cases:
+            with self.subTest(label):
+                result = run()
+                self.assertNotEqual(0, result.returncode, result.stderr)
+                self.assertIn(message, result.stderr)
+                self.assertEqual(before, config.read_bytes())
+        self.assertEqual([], self.seen_max_mode()[2:])
+
+    def test_a_submit_whose_job_directory_already_exists_leaves_a_saved_true_untouched(self):
+        config = self.use_cursor_config(self.SAVED_MAX_MODE)
+        before = config.read_bytes()
+        # The id is job-<time>-<pid of this script>-<label>. A fake `date` creates
+        # the directory the script is about to name, found by walking up from the
+        # date process to the topmost delegate-job.sh ancestor.
+        fake_bin = self.root / "datebin"
+        real_date = shutil.which("date")
+        write_fake(fake_bin / "date", f"""if [ "${{1:-}}" = "+%Y-%m-%dT%H-%M-%S" ]; then
+  pid=$PPID; top=""
+  while [ -n "$pid" ] && [ "$pid" -gt 1 ]; do
+    case "$(ps -o command= -p "$pid")" in
+      *delegate-job.sh*) top=$pid ;;
+      *) [ -n "$top" ] && break ;;
+    esac
+    pid=$(ps -o ppid= -p "$pid" | tr -d ' ')
+  done
+  mkdir -p "$HANDOFF_TEST_JOBS/job-2026-01-01T00-00-00-$top-collide"
+  echo 2026-01-01T00-00-00
+else
+  exec {real_date} "$@"
+fi
+""")
+        jobs = self.repo / ".handoff" / "jobs"
+        self.env["HANDOFF_TEST_JOBS"] = str(jobs)
+        self.env["PATH"] = f"{fake_bin}:{self.env['PATH']}"
+        result = self.submit_raw("--label", "collide")
+        self.assertNotEqual(0, result.returncode, result.stderr)
+        self.assertIn("job dir already exists", result.stderr)
+        self.assertEqual(before, config.read_bytes())
+        self.assertEqual([], self.seen_max_mode())
+
+    def test_an_invalid_or_relative_config_refuses_with_no_job_directory(self):
+        parent_id = None
+        for label, text, message in (
+            ("invalid JSON", "{not json", "is not valid JSON"),
+            ("a JSON array", "[]\n", "is not a JSON object"),
+        ):
+            with self.subTest(label):
+                config = self.use_cursor_config(text)
+                if parent_id is None:
+                    config.write_text(self.SAVED_OFF, encoding="utf-8")
+                    parent_id = self.submit("--model", "fixture")
+                    self.finish(parent_id)
+                    config.write_text(text, encoding="utf-8")
+                jobs = set((self.repo / ".handoff" / "jobs").iterdir())
+                for result in (self.submit_raw(), self.resume(parent_id), self.submit_raw("--dry-run")):
+                    self.assertEqual(1, result.returncode, result.stderr)
+                    self.assertIn(f"ERROR: {config} {message}", result.stderr)
+                    self.assertEqual(jobs, set((self.repo / ".handoff" / "jobs").iterdir()))
+                self.assertEqual(text, config.read_text(encoding="utf-8"))
+        self.env["CURSOR_CONFIG_DIR"] = "relative/cursor"
+        for result in (self.submit_raw(), self.submit_raw("--dry-run"), self.resume(parent_id)):
+            self.assertEqual(1, result.returncode, result.stderr)
+            self.assertIn("make CURSOR_CONFIG_DIR an absolute path", result.stderr)
+        self.assertEqual(1, len(list((self.repo / ".handoff" / "jobs").glob("job-*"))))
+
+    def test_dry_run_reports_the_saved_flag_and_writes_nothing(self):
+        config = self.use_cursor_config(self.SAVED_MAX_MODE)
+        before = config.read_bytes()
+        result = self.submit_raw("--dry-run")
+        self.assertEqual((0, ""), (result.returncode, result.stderr))
+        self.assertIn(f"cursor_max_mode=on {config}\n", result.stdout)
+        self.assertEqual(before, config.read_bytes())
+        self.assertTrue(self.no_jobs())
+        config.write_text(self.SAVED_OFF, encoding="utf-8")
+        result = self.submit_raw("--dry-run")
+        self.assertIn(f"cursor_max_mode=off {config}\n", result.stdout)
+        config.unlink()
+        self.assertIn(f"cursor_max_mode=off {config}\n", self.submit_raw("--dry-run").stdout)
+
+    def test_another_backend_prints_an_empty_line_and_never_opens_cursors_config(self):
+        config = self.use_cursor_config(self.SAVED_MAX_MODE)
+        before = config.read_bytes()
+        for relative in (False, True):
+            with self.subTest(relative=relative):
+                # A relative path would refuse a cursor job, so a codex job
+                # passing proves the helper did not run.
+                if relative:
+                    self.env["CURSOR_CONFIG_DIR"] = "relative/cursor"
+                result = self.delegate(
+                    "submit", "--repo", str(self.repo), "--prompt-file", str(self.prompt),
+                    "--backend", "codex", "--dry-run")
+                self.assertEqual((0, ""), (result.returncode, result.stderr))
+                self.assertIn("\ncursor_max_mode=\n", result.stdout)
+                self.assertEqual("", parse_pairs(result.stdout)["cursor_max_mode"])
+        real = self.delegate(
+            "submit", "--repo", str(self.repo), "--prompt-file", str(self.prompt), "--backend", "codex")
+        self.assertEqual(0, real.returncode, real.stderr)
+        self.assertNotIn("cursor_max_mode_reset", self.read_meta(real.stdout.strip()))
+        self.assertEqual(before, config.read_bytes())
 
     def test_usage_describes_the_cursor_slug_and_context_contract(self):
         result = self.delegate("--help")

@@ -1,5 +1,13 @@
 # Changelog
 
+## v4.0.5 (2026-11-28)
+
+### Cursor jobs run with Max Mode off
+
+- fix: Cursor jobs could run in Max Mode even at 300K, which uses up your Cursor usage much faster. Cursor saves Max Mode as a setting: one run on a model that needs it, such as Claude Opus 5.5, left it on for every later Cursor run, Handoff's included. Handoff now turns that setting off in Cursor's `cli-config.json` before each Cursor job, fix round and smoke check. It prints a line when it does, and records it in the job's `meta`. It changes nothing else in that file. A `cli-config.json` that cannot be read, or a relative `CURSOR_CONFIG_DIR`, is refused.
+- feat: the setup wizard offers only the Cursor models that run without Max Mode. It asks Cursor's model API with your existing Cursor sign-in, and each model's label says the context it runs at. A configured model that needs Max Mode is shown but cannot be applied, and smoke refuses it before its paid run.
+- note: 4.0.2's 1M check stays. 4.0.2 assumed Max Mode only meant the 1M context, so it missed Max Mode runs at 300K.
+
 ## v4.0.4 (2026-11-21)
 
 ### The spec reviewer no longer mistakes the plan for instructions

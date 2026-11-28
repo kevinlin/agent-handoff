@@ -560,31 +560,52 @@ def _copilot_model_options(env: Mapping[str, str]) -> Tuple[List[Dict[str, Any]]
     return options, "Read from your Copilot entitlement"
 
 
-def _cursor_model_options(env: Mapping[str, str]) -> Tuple[List[Dict[str, Any]], str]:
-    """Offer the slugs ``cursor-agent models`` lists, read at page load.
+def _cursor_model_options(
+    env: Mapping[str, str],
+) -> Tuple[List[Dict[str, Any]], str, Optional[List[Any]]]:
+    """Offer the slugs that run without Max Mode, read at page load.
 
-    The call is free and takes about a second, the same cost profile as
-    codex's ``model/list``. Nothing is guessed when it fails.
+    ``cursor-agent models`` lists the slugs (free, about a second) and Cursor's
+    model API classifies them: a saved or required Max Mode makes a headless run
+    spend far more, and only the API publishes which slugs require it. The third
+    value is the API's model list, for classifying a retained slug, or ``None``
+    when it could not be read. Nothing is guessed when either read fails.
     """
 
     binary = engine.cursor_bin(env)
     if not binary:
         return [], ("Cursor CLI not found. Install it, or set HANDOFF_CURSOR_BIN, "
-                    "then start the wizard again")
+                    "then start the wizard again"), None
     catalogue, error = engine.cursor_catalogue(binary, env)
     if error:
-        return [], error
-    return [
-        {
-            "value": slug,
-            "label": name or slug,
-            "description": "",
-            "source": "cursor-agent models",
-            "efforts": list(engine.CURSOR_EFFORTS),
-            "is_default": False,
-        }
-        for slug, name in catalogue
-    ], "Read from cursor-agent models"
+        return [], error, None
+    api_models, api_error = engine.cursor_available_models(env)
+    if api_error:
+        return [], f"Cursor's Max Mode flags could not be read: {api_error}", None
+    options: List[Dict[str, Any]] = []
+    for slug, name in catalogue:
+        verdict, context = engine.classify_cursor_slug(api_models or [], slug)
+        if verdict != "non_max":
+            continue
+        label = name or slug
+        # The display names mislead (Sonnet 4.6 "1M" runs at 200K), so say what
+        # the variant resolves to.
+        if context:
+            label = f"{label} (runs at {context})"
+        options.append(
+            {
+                "value": slug,
+                "label": label,
+                "description": "",
+                "source": "cursor-agent models",
+                "efforts": list(engine.CURSOR_EFFORTS),
+                "is_default": False,
+            }
+        )
+    if not options:
+        return [], ("Cursor's model API lists no slug that runs without Max Mode; "
+                    "Handoff runs cursor jobs with Max Mode off"), api_models
+    return options, "Read from cursor-agent models", api_models
 
 
 def _antigravity_model_options(
@@ -625,6 +646,7 @@ def _ensure_model_option(
     source: str,
     backend: str,
     effort: Optional[str] = None,
+    requires_max_mode: bool = False,
 ) -> None:
     """Keep a configured model selectable even when no catalogue lists it.
 
@@ -648,16 +670,21 @@ def _ensure_model_option(
         "cursor": "Not in the current catalogue",
         "antigravity": "Not in `agy models`",
     }.get(backend, value)
-    options.append(
-        {
-            "value": value,
-            "label": label,
-            "description": "Already used in the current config",
-            "source": source,
-            "efforts": efforts,
-            "is_default": False,
-        }
-    )
+    option = {
+        "value": value,
+        "label": label,
+        "description": "Already used in the current config",
+        "source": source,
+        "efforts": efforts,
+        "is_default": False,
+    }
+    if requires_max_mode:
+        # Shown so the user sees what the config holds, but display-only: the
+        # page does not treat it as ready and normalize_payload refuses it.
+        option["label"] = "Requires Max Mode"
+        option["description"] = "Already used in the current config; Handoff runs cursor jobs with Max Mode off"
+        option["requires_max_mode"] = True
+    options.append(option)
 
 
 def _preset_matrices(env: Mapping[str, str]) -> Dict[str, Dict[str, Dict[str, str]]]:
@@ -755,7 +782,7 @@ def build_state(repo: Path, env: Mapping[str, str]) -> Dict[str, Any]:
         antigravity_options, antigravity_discovery = _antigravity_model_options(
             antigravity_binary, env
         )
-        cursor_options, cursor_discovery = _cursor_model_options(env)
+        cursor_options, cursor_discovery, cursor_api_models = _cursor_model_options(env)
         latest = {name: future.result() for name, future in latest_futures.items()}
     release_clis = {"codex": codex_cli, "copilot": copilot_cli, "cursor": cursor_cli}
     option_sets = {
@@ -773,12 +800,21 @@ def build_state(repo: Path, env: Mapping[str, str]) -> Dict[str, Any]:
             backend = values.get("backend")
             model = values.get("model")
             if backend in option_sets and isinstance(model, str):
+                # A retained cursor slug the API classifies as Max Mode or as
+                # unclassifiable is display-only. With the API unreadable
+                # nothing is known, so it keeps the usual retention.
+                max_mode = (
+                    backend == "cursor"
+                    and cursor_api_models is not None
+                    and engine.classify_cursor_slug(cursor_api_models, model)[0] != "non_max"
+                )
                 _ensure_model_option(
                     option_sets[backend],
                     model,
                     values.get("model_source", "existing config"),
                     backend,
                     values.get("effort"),
+                    requires_max_mode=max_mode,
                 )
     initial_mode = "custom" if current else "balanced"
     # Identities absent from config (usually the optional identities) start from Balanced.
@@ -896,6 +932,11 @@ def normalize_payload(
                 ),
                 None,
             )
+            if option and option.get("requires_max_mode"):
+                raise UIError(
+                    f"model {model} for {identity} requires Cursor Max Mode, and Handoff runs "
+                    "cursor jobs with Max Mode off; pick a model the list offers"
+                )
             if option and option.get("efforts"):
                 supported_efforts = tuple(option["efforts"])
             # On copilot the catalogue is the list of valid models, so a name

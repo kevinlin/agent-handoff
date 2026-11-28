@@ -193,7 +193,7 @@
 <header>
   <h1>Agent Handoff — user guide</h1>
   <p class="lede">Agent Handoff (Handoff) is a Claude Code skill that divides coding work between a driver and worker agents. Claude Code is the driver: it plans the work, divides it into tasks, and accepts or rejects the result. Each delegated task runs as a background job on one of five worker CLIs: Codex, Claude Code, GitHub Copilot, Cursor, or Antigravity. The config of each identity selects its worker, and each worker pays from its own account. The driver uses less of its quota and its context window. It still reads the full diff against acceptance criteria that it wrote before the work started. For a row that has no diff, such as a render, it reads the evidence of the row instead.</p>
-  <p class="meta">user guide · kevinlin/agent-handoff @ v4.0.4 · updated 2026-11-21</p>
+  <p class="meta">user guide · kevinlin/agent-handoff @ v4.0.5 · updated 2026-11-28</p>
 </header>
 
 <h2 id="overview">How a run works</h2>
@@ -323,7 +323,7 @@
   <li>Codex: its own <code>model/list</code>.</li>
   <li>Claude Code: <code>claude --help</code>.</li>
   <li>GitHub Copilot: the models that your account can use, each with the efforts that it accepts.</li>
-  <li>Cursor: <code>cursor-agent models</code>. A model is a full catalogue slug, and its effort is always <code>model</code>.</li>
+  <li>Cursor: <code>cursor-agent models</code>, narrowed to the models that run without Max Mode. Cursor’s model API decides which those are, read with your Cursor sign-in. A model is a full catalogue slug, and its effort is always <code>model</code>.</li>
   <li>Antigravity: <code>agy --output-format json models</code>. A model is a full catalogue id, and its effort is always <code>model</code>.</li>
 </ul>
 
@@ -335,7 +335,7 @@
 
 <p>After apply, the smoke test sends one small real request for each Copilot, Cursor, and Antigravity identity. This costs one premium request on Copilot, about 16k input tokens on a small Cursor model, or about 12k on Antigravity’s Flash. If your account cannot use a model, the CLI refuses it before a session starts, at no cost. The CLI’s message tells you what to change.</p>
 
-<p>Know these Cursor facts before you select it. Handoff names the model on every Cursor job, fix rounds included. On the tested Cursor build, each job then ran at the model’s default context, such as 300K on Claude Sonnet 5.5, and not at Cursor’s 1M Max Mode. Max Mode uses up your Cursor usage much faster. Each job saves its model as Cursor’s selected model, so your next interactive <code>cursor-agent</code> session opens on it. If a model name shows <code>(NO ZDR)</code>, that model has no zero data retention, and a delegated job sends it your repository content. If your Cursor attribution setting is on, worker commits get a <code>Co-authored-by: Cursor</code> trailer, also in e2e worktree commits. Handoff reports this setting and does not change it.</p>
+<p>Know these Cursor facts before you select it. Max Mode uses up your Cursor usage much faster, and it is a saved setting, not only the 1M context. One run on a model that needs it, such as Claude Opus 5.5, leaves it on for every later Cursor run. So the wizard offers only models that run without Max Mode, smoke refuses the others, and Handoff turns the saved setting off in Cursor’s <code>cli-config.json</code> before each Cursor job and says so. That flag is the only Cursor setting Handoff changes. Handoff names the model on every Cursor job, fix rounds included. Each job saves its model as Cursor’s selected model, so your next interactive <code>cursor-agent</code> session opens on it. If a model name shows <code>(NO ZDR)</code>, that model has no zero data retention, and a delegated job sends it your repository content. If your Cursor attribution setting is on, worker commits get a <code>Co-authored-by: Cursor</code> trailer, also in e2e worktree commits. Handoff reports this setting and does not change it.</p>
 
 <p>The page has one box for each optional identity. A box starts checked when your config already has that identity. If your config is from before v4.0.0 and has the two old e2e sections, setup replaces them with <code>e2e_tester</code>, filled from the old identity that wrote the tests. The preview shows the change, and a rollback restores the old file.</p>
 
