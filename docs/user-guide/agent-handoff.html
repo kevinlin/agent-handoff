@@ -193,7 +193,7 @@
 <header>
   <h1>Agent Handoff — user guide</h1>
   <p class="lede">Agent Handoff (Handoff) is a Claude Code skill that divides coding work between a driver and worker agents. Claude Code is the driver: it plans the work, divides it into tasks, and accepts or rejects the result. Each delegated task runs as a background job on one of five worker CLIs: Codex, Claude Code, GitHub Copilot, Cursor, or Antigravity. The config of each identity selects its worker, and each worker pays from its own account. The driver uses less of its quota and its context window. It still reads the full diff against acceptance criteria that it wrote before the work started. For a row that has no diff, such as a render, it reads the evidence of the row instead.</p>
-  <p class="meta">user guide · kevinlin/agent-handoff @ v4.0.5 · updated 2026-11-28</p>
+  <p class="meta">user guide · kevinlin/agent-handoff @ v4.1.0 · updated 2026-12-02</p>
 </header>
 
 <h2 id="overview">How a run works</h2>
@@ -668,7 +668,7 @@ receipt_schema_version: 8</code></pre>
   <li>A role that nobody verified stays in the list with its <code>verified</code> flag as it is. The receipt never removes it.</li>
 </ul>
 
-<p>The receipt script validates the receipt before it writes it. It refuses an invalid receipt and saves a valid one to <code>.handoff/sessions/&lt;date&gt;_&lt;session_id&gt;/</code>. The script reads the session id from <code>CLAUDE_CODE_SESSION_ID</code>, which Claude Code sets, so the driver does not pass it. The cost receipt and the session page look under <code>.handoff/sessions/</code> when you name no file. You can validate a saved receipt again with the same check that CI uses. A receipt with an old schema fails. In that case, generate it again, and do not edit it by hand.</p>
+<p>The receipt script validates the receipt before it writes it. It refuses an invalid receipt and saves a valid one to <code>.handoff/sessions/&lt;date&gt;_&lt;session_id&gt;/</code>. The script reads the session id from <code>CLAUDE_CODE_SESSION_ID</code>, which Claude Code sets, so the driver does not pass it. It also saves a copy of the run’s goal file beside the receipt, as <code>goal-&lt;stamp&gt;.md</code>, when the goal file names a job the receipt lists. The next run rewrites <code>.handoff/goal.md</code>, and the copy keeps this run’s plan and notes. The cost receipt and the session page look under <code>.handoff/sessions/</code> when you name no file. You can validate a saved receipt again with the same check that CI uses. A receipt with an old schema fails. In that case, generate it again, and do not edit it by hand.</p>
 
 <div class="callout alert">
   <p><strong>Handoff does not report invented token savings.</strong> If exact numbers are not available, the run reports facts that you can verify. It names the backend of each job and counts the jobs and fix rounds. It also states that the driver read the full diff against the acceptance criteria, and that the checks passed. Three claims are not permitted, because no counter supports them: context that the driver did not use, money that was actually billed, and the difference between two numbers shown as a saving.</p>
@@ -677,14 +677,14 @@ receipt_schema_version: 8</code></pre>
 <h3 id="readback">5.3 Read a finished run</h3>
 
 <figure>
-  <img src="diagrams/session-page.svg" alt="A receipt feeds a local server on 127.0.0.1 with a one-run key, which opens a page with five tabs: Overview, Transcript, Cost receipt, Session facts, and Denials and anomalies. The overview shows the run as lanes on a time axis — the driver plus three jobs, one of them failed — with a dashed hotspot over a lane and a note that clicking a lane opens its transcript. Three side notes: the timeline is drawn rather than measured, the other four tabs come straight from the files, and a lane the files contradict loses its click. A bottom row covers the three cases: a timeline with lanes, one without, and none at all.">
+  <img src="diagrams/session-page.svg" alt="A receipt feeds a local server on 127.0.0.1 with a one-run key, which opens a page with six tabs: Overview, Goal, Transcript, Cost receipt, Session facts, and Denials and anomalies. The overview shows the run as lanes on a time axis — the driver plus three jobs, one of them failed — with a dashed hotspot over a lane and a note that clicking a lane opens its transcript. Three side notes: the timeline is drawn rather than measured, the other four tabs come straight from the files, and a lane the files contradict loses its click. A bottom row covers the three cases: a timeline with lanes, one without, and none at all.">
   <figcaption>The page runs on your own computer until you close it. Click a lane to open that job’s transcript.</figcaption>
 </figure>
 
 <ul>
   <li><strong>The transcript</strong> (<code>/agent-handoff transcript</code>) shows one job’s event log as a page: the prompt, each command, each file change, each refused call, and the final answer. It shows what the job actually did, which a job summary cannot show. You can also drop a log file on the page to read a job from a different repository.</li>
   <li><strong>The cost receipt</strong> (<code>/agent-handoff cost-receipt</code>) shows what each meter recorded, in that meter’s units. Codex jobs show token counters and no cost figure, because the Codex CLI reports none. Cursor and Antigravity jobs also show token counters and no cost figure. Claude jobs show the cost that the CLI reports, marked as CLI-reported. Copilot jobs show premium requests and AI credits, never money. The page marks figures that overlap and does not add them.</li>
-  <li><strong>The session page</strong> (<code>/agent-handoff visualise</code>) shows the run on one local page: the timeline, each job’s transcript, the cost receipt, the receipt’s facts, and all refused tool calls of the run. A model draws the timeline from the receipt, so the page marks its text as a narrative. A script checks its lanes against the files. A lane loses its link if it names a job that is not in the receipt, or if its time disagrees with the evidence. The page then tells you.</li>
+  <li><strong>The session page</strong> (<code>/agent-handoff visualise</code>) shows the run on one local page: the timeline, the run’s goal file, each job’s transcript, the cost receipt, the receipt’s facts, and all refused tool calls of the run. A model draws the timeline from the receipt, so the page marks its text as a narrative. A script checks its lanes against the files. A lane loses its link if it names a job that is not in the receipt, or if its time disagrees with the evidence. The page then tells you.</li>
 </ul>
 
 <div align="center">

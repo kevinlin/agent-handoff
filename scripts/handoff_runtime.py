@@ -247,6 +247,95 @@ def receipt_job_ids(text: str) -> set[str]:
     return ids
 
 
+_FENCE_OPEN = re.compile(r"^ {0,3}(`{3,}|~{3,})")
+_TABLE_DELIMITER = re.compile(r":?-{3,}:?")
+_TOKEN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+_SPEC_REVIEW_ROUND = re.compile(r"^\s*(?:[-*]\s+)?round \d+: `?([^\s`]+)")
+
+
+def parse_goal(text: str) -> dict:
+    """Split a goal file into `{'sections', 'tasks'}`.
+
+    `sections` is an ordered list of `{'heading', 'text'}`, one per `## ` line,
+    repeats kept. A `## ` line inside a fenced code block is body text. Text
+    before the first heading (the `# Handoff Goal` title) is dropped.
+
+    `tasks` is `{'headers', 'rows'}` when the first Tasks section holds a pipe
+    table with a `jobId` column, else None. When it parses, that section's text
+    has the table lines removed (the legend stays), so a reader that renders the
+    table itself does not render it twice; when it does not, the text is untouched.
+    """
+    entries: list[dict] = []
+    fence = None   # (character, length) while a fenced code block is open
+    for line in text.splitlines():
+        in_fence = fence is not None
+        if fence is not None:
+            char, size = fence
+            if re.fullmatch(" {0,3}" + re.escape(char) + "{%d,}[ \t]*" % size, line):
+                fence = None
+        else:
+            opened = _FENCE_OPEN.match(line)
+            if opened:
+                fence = (opened.group(1)[0], len(opened.group(1)))
+                in_fence = True
+            elif line.startswith("## "):
+                entries.append({"heading": line[3:].strip(), "lines": []})
+                continue
+        if entries:
+            entries[-1]["lines"].append((line, in_fence))
+
+    sections = [{"heading": entry["heading"],
+                 "text": "\n".join(line for line, _ in entry["lines"]).strip()}
+                for entry in entries]
+    tasks = None
+    first = next((i for i, entry in enumerate(entries) if entry["heading"] == "Tasks"), None)
+    if first is not None:
+        body = entries[first]["lines"]
+        table_at = [i for i, (line, in_fence) in enumerate(body)
+                    if line.strip().startswith("|") and not in_fence]
+        cells = [[cell.strip() for cell in body[i][0].strip().strip("|").split("|")]
+                 for i in table_at]
+        if len(cells) >= 2:
+            headers = cells[0]
+            if ("jobId" in headers and len(set(headers)) == len(headers)
+                    and all(len(row) == len(headers) for row in cells)
+                    and all(_TABLE_DELIMITER.fullmatch(cell) for cell in cells[1])):
+                tasks = {"headers": headers, "rows": cells[2:]}
+                drop = set(table_at)
+                sections[first]["text"] = "\n".join(
+                    line for i, (line, _) in enumerate(body) if i not in drop).strip()
+    return {"sections": sections, "tasks": tasks}
+
+
+def goal_job_ids(goal: dict) -> set[str]:
+    """The job ids a parsed goal file records as this run's own.
+
+    Only the fields the flow writes a job id into count: the Tasks table's
+    `jobId` column (by token, so `job-x-T1-r4 (af87197, merged efa24ae)` still
+    names `job-x-T1-r4`), the id right after `round <n>: ` in `## Spec Review`,
+    and the third ` · ` field of each `## Arbitration` line. An id that appears
+    only in a reason or in Notes never counts: a receipt's job mentioned there is
+    a claim about it, not evidence the goal belongs to that run.
+    """
+    ids: set[str] = set()
+    tasks = goal.get("tasks")
+    if tasks:
+        column = tasks["headers"].index("jobId")
+        for row in tasks["rows"]:
+            ids.update(_TOKEN.findall(row[column]))
+    for section in goal.get("sections", []):
+        for line in section["text"].splitlines():
+            if section["heading"] == "Spec Review":
+                found = _SPEC_REVIEW_ROUND.match(line)
+                if found:
+                    ids.add(found.group(1))
+            elif section["heading"] == "Arbitration":
+                fields = line.split(" · ")
+                if len(fields) >= 3 and fields[2].strip().strip("`"):
+                    ids.add(fields[2].strip().strip("`"))
+    return ids
+
+
 def owner_key(stamp: str, session_id: str) -> tuple[str, str]:
     """The one ordering that picks the newest of several receipts: a greater
     stamp wins and ties go to the greater session id. A receipt whose name has

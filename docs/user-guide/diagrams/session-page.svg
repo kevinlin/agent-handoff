@@ -51,10 +51,11 @@
 
   <rect x="408" y="120" width="92" height="26" rx="13" fill="#7c3aed"/>
   <text x="454" y="137" class="tab" style="fill:#ffffff" text-anchor="middle">Overview</text>
-  <text x="556" y="137" class="tab" text-anchor="middle">Transcript</text>
-  <text x="674" y="137" class="tab" text-anchor="middle">Cost receipt</text>
-  <text x="800" y="137" class="tab" text-anchor="middle">Session facts</text>
-  <text x="950" y="137" class="tab" text-anchor="middle">Denials &amp; anomalies</text>
+  <text x="538" y="137" class="tab" text-anchor="middle">Goal</text>
+  <text x="628" y="137" class="tab" text-anchor="middle">Transcript</text>
+  <text x="740" y="137" class="tab" text-anchor="middle">Cost receipt</text>
+  <text x="862" y="137" class="tab" text-anchor="middle">Session facts</text>
+  <text x="1008" y="137" class="tab" text-anchor="middle">Denials &amp; anomalies</text>
 
   <!-- timeline -->
   <text x="412" y="182" class="head" style="fill:#64748b">THE RUN, LANE BY LANE</text>

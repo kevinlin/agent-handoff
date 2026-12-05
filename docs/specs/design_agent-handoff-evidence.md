@@ -36,9 +36,10 @@ Every field in every artifact traces back to a file read during the run. Three c
 | --- | --- | --- | --- |
 | `.handoff/jobs/<jobId>/` | `delegate-job.sh`, while the job runs | monitor loop, all three renderers | `delegate-job.sh` header |
 | `.handoff/session-start` | `make-receipt.py --start`, Phase 0 | `make-receipt.py` | one ISO stamp |
-| `.handoff/goal.md` | driver and monitor loop through `goal-sync.py` | driver, a resumed session, Phase 5's `anomalies` | `references/goal-file-template.md` |
+| `.handoff/goal.md` | driver and monitor loop through `goal-sync.py` | driver, a resumed session, Phase 5's `anomalies`, `make-receipt.py`, and the session page for a receipt that saved no goal | `references/goal-file-template.md` |
 | `.handoff/rejected/<task-id>.patch` | driver, when the arbiter rejects a main-repo row | the user, a run reopening that row | none; `git apply` input |
 | `.handoff/sessions/<date>_<session_id>/receipt-<stamp>.md` | `make-receipt.py`, at wrap up | `validate-receipt.py`, `render-cost-receipt.py`, `handoff-session-ui.py` | `assets/receipt-schema.json` |
+| `.handoff/sessions/<date>_<session_id>/goal-<stamp>.md` | `make-receipt.py`, at wrap up, when `goal.md` names a job the receipt indexes | `handoff-session-ui.py` | `references/goal-file-template.md`; a byte copy |
 | `.handoff/sessions/<date>_<session_id>/transcript-<jobId>.html` | `render-transcript.py`, `handoff-session-ui.py` | a human | none; it is a page |
 | `.handoff/sessions/<date>_<session_id>/cost-receipt-<stamp>.{md,html}` | `render-cost-receipt.py` | a human, and the README showcase | none; it is a page |
 | `.handoff/sessions/<date>_<session_id>/diagram/session-timeline-<stamp>.svg` | the driver, through a diagram skill | `handoff-session-ui.py` | `docs/specs/design_session-visualisation.md` |
@@ -72,7 +73,7 @@ Phase 0 stamps `.handoff/session-start` **before** any job is submitted. `make-r
 
 ### The review record is kept in the goal file
 
-Both review gates write their record into `.handoff/goal.md` through `goal-sync.py`. The `## Spec Review` block holds every spec round. Task statuses carry `rework-<n>`, `arbitration`, and `rejected`. The `## Arbitration` block holds one line per escalation whatever the verdict, naming the arbiter's jobId, or the refusal message when `submit` failed before a job existed. A rejection adds a handover to Notes and sets the row's diff aside, as a patch or a kept worktree. The file is rewritten per run, which is what lets the spec review's once-per-run marker reset without a cleanup step.
+Both review gates write their record into `.handoff/goal.md` through `goal-sync.py`. The `## Spec Review` block holds every spec round. Task statuses carry `rework-<n>`, `arbitration`, and `rejected`. The `## Arbitration` block holds one line per escalation whatever the verdict, naming the arbiter's jobId, or the refusal message when `submit` failed before a job existed. A rejection adds a handover to Notes and sets the row's diff aside, as a patch or a kept worktree. The file is rewritten per run, which is what lets the spec review's once-per-run marker reset without a cleanup step. It is also why the receipt keeps a copy of it (Flow 3).
 
 The driver types those lines. What makes them checkable is the jobId: the arbiter's ruling is the last agent message in that job's `log.jsonl`, and `render-transcript.py` shows it. A driver that records `approve` against a job whose log says `reject` is caught only if someone opens the job; no script compares the two. That guard is weaker than the receipt's, and *Not doing* names the stronger one this design deferred.
 
@@ -100,6 +101,7 @@ Until v3.11.0 one run's evidence sat in four places: `receipts/`, `receipts/diag
 ```
 .handoff/sessions/<date>_<claude_session>/
   receipt-<stamp>.md
+  goal-<stamp>.md                      when goal.md names a job the receipt indexes
   cost-receipt-<stamp>.md
   cost-receipt-<stamp>.html
   transcript-<jobId>.html
@@ -271,6 +273,24 @@ A job is a directory under `.handoff/jobs/`. Setup's smoke check runs outside th
 
 The validator and schema 8 do not change. A zero-job block is well-formed; the generator just stops writing one. A stored zero-job receipt still validates, and the cost receipt and the session page still read it. With no receipt named, both readers take the newest saved one. After a run that delegated nothing, that receipt belongs to an earlier run, and `references/session-evidence.md` tells the driver to say so.
 
+### The run's goal is kept with its receipt
+
+The receipt indexes which jobs ran and on what. It says nothing about why: the plan, the split, the review dispositions, the rulings and the notes all live in `.handoff/goal.md`. That file is rewritten for each run. Until v4.1.0 the session page read the working-tree copy, and showed it only when its jobIds matched the receipt. So an older receipt lost its goal when the next run started. In one session in local data, one folder held receipts from two runs, and the working tree's goal already described a third run. The first run's goal was gone. The second run's goal survived only because the user copied it by hand.
+
+From v4.1.0 `make-receipt.py` saves the run's goal file beside the receipt, as `goal-<stamp>.md` with the receipt's own stamp. One session can hold several runs. A single `goal.md` in the folder would be overwritten by the next run and shown under the wrong receipt.
+
+The copy is filed only with a run the goal names. A tryout writes no goal file, and a past run's receipt regenerated with `--ended-at` runs after the goal has moved on. Copying unconditionally would attach another run's goal to either of them. So the generator copies `goal.md` only when it names a job the receipt indexes. It reads only the fields where the flow writes this run's job ids:
+
+- the Tasks table's `jobId` column, read by token, because drivers annotate the cell (`job-… (af87197, merged efa24ae)`);
+- the id after `round <n>: ` on each `## Spec Review` line;
+- the third ` · ` field of each `## Arbitration` line.
+
+A reason, a ruling's explanation or a Note can cite an earlier run's job, so none of them counts. The Spec Review and Arbitration fields let a `planning` receipt keep its goal. When the arbiter rejects a plan before Phase 2, no task has a jobId, and the goal file is the only record of why.
+
+The guard and the copy read the same bytes. `goal.md` is read once and checked, and those bytes are written to a temporary file and renamed into place. A `goal-sync.py` write between the check and the copy therefore cannot change what is copied. The copy is written before the receipt. If it fails, the generator exits 1 and saves no receipt, so a retry writes both. A same-stamp retry overwrites both. A regenerated receipt whose goal no longer matches leaves an older same-stamp copy in place. The reader re-applies the rule, so that copy is shown only if it still names a job this receipt indexes.
+
+`--no-save` writes neither file. The copy is not a receipt field, so schema 8 and the validator do not change. When nothing is copied, the generator prints one `goal: not saved (…)` line with the reason. That line does not start with `saved:`, because the migration searches transcripts for that prefix to recover a receipt's session.
+
 ### The session id is read, not recalled
 
 `claude_session` used to be typed by the driver. The runtime prose said "`claude_session` is the current session" and gave the driver no way to learn it. Drivers that recorded it correctly had copied it out of the scratchpad path in their system prompt. Drivers without that path passed `--claude-session none`. In local data that was 7 receipts of 53, every one from a run Claude Code drove. Each lost its driver row in the cost receipt, and under the session folder each would have lost its folder too.
@@ -396,6 +416,7 @@ Both pages sit on one `light-dark()` token set. The cost receipt carries the v2.
 | Counts and duration lists agree | cost reader cross-check | a receipt describing more than it indexes |
 | The run's receipt reaches disk | `make-receipt.py` writes unless `--no-save` | a run whose cost receipt and session page have no input |
 | A receipt indexes at least one job | `make-receipt.py` refuses when no job was submitted inside the window | a receipt carrying only a duration and typed fields |
+| A run's goal survives the next run, and is filed only with the run it names | `make-receipt.py` copies `goal.md` before the receipt, only when a recorded job-id field names a job the receipt indexes; the session page applies the same rule to the copy and to the working tree | a later run's goal shown under an earlier receipt, or an earlier receipt with no goal at all |
 | A receipt names the session that drove it | `make-receipt.py` reads `CLAUDE_CODE_SESSION_ID`, and refuses `none` while it is set | a Claude Code run filed under `none`, with no driver row |
 | One session has one folder | every writer looks the folder up by session id before it names a new one | a session split across two dated folders when it runs past midnight |
 | A session id cannot leave `.handoff/sessions/` | one path helper, used by every writer, checks the raw id's grammar and refuses a symlinked component | a receipt or an environment value choosing where a page is written |
@@ -436,7 +457,8 @@ Asserted by prose rather than by a script: that the driver reaches Phase 5 and r
 - **A receipt schema change for consumption.** The cost receipt reads receipts; it does not extend them. No edits to `make-receipt.py`, `validate-receipt.py`, or `delegate-job.sh` were needed to add it.
 - **Aggregation across runs.** One receipt in, one cost receipt out.
 - **A `references/*.md` flow document of its own for any of the evidence commands.** Each is one command with one optional argument. Since v3.12.0 `SKILL.md` is a router, so the four evidence commands (transcript, cost-receipt, visualise, migrate) share one file, `references/session-evidence.md`; no command has a flow document of its own.
-- **Moving `jobs/`, `goal.md`, `session-start`, `rejected/` or `e2e/` into a session folder.** A job directory is a runtime primitive's state, and it is written before any session folder could name it. The other four are working state for the repo or the run. No reader produces them.
+- **Moving `jobs/`, `goal.md`, `session-start`, `rejected/` or `e2e/` into a session folder.** A job directory is a runtime primitive's state, and it is written before any session folder could name it. The other four are working state for the repo or the run. No reader produces them. `goal.md` stays where it is, and `resume` and `goal-sync.py` still work on it. What goes into the session folder is a copy, taken when the receipt is written.
+- **Backfilling goal copies for old receipts.** The working-tree goal an old receipt had is gone, and the one there now describes another run.
 - **Reading the legacy layout at runtime.** See *The session folder*; the migration is the bridge.
 - **A validated arbitration verdict.** A `verdict.json` per ruling with its own validator, read into a receipt field, would prove mechanically that the recorded ruling is the arbiter's. Deferred until a recorded ruling is caught disagreeing with its job log; until then the jobId is the check.
 

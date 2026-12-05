@@ -798,7 +798,9 @@ if(__exports != exports)module.exports = exports;return module.exports}));
 })();
 </script>
 
-<script id="viewer-render">
+<script id="viewer-markdown">
+/* Escaping boundary and markdown renderer, split out of viewer-render so the
+   session page can inject this block (with vendor-marked) and nothing else. */
 (function () {
   const HV = (window.HandoffViewer = window.HandoffViewer || {});
   const ENTITIES = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
@@ -838,9 +840,24 @@ if(__exports != exports)module.exports = exports;return module.exports}));
 
   marked.use({ renderer });
 
-  HV.renderMarkdown = function renderMarkdown(text) {
-    return marked.parse(String(text == null ? '' : text));
+  // `options` is forwarded per call (the session page passes {breaks: true} for
+  // line-oriented goal sections), so the global marked settings, and with them
+  // the transcript's own rendering, never change. The overrides above still apply.
+  HV.renderMarkdown = function renderMarkdown(text, options) {
+    return marked.parse(String(text == null ? '' : text), options);
   };
+
+  // Inline only: a lone "-" is an empty list item to renderMarkdown, but a plain
+  // "-" here, which is what a table cell holding a placeholder needs.
+  HV.renderInline = function renderInline(text) {
+    return marked.parseInline(String(text == null ? '' : text));
+  };
+})();
+</script>
+
+<script id="viewer-render">
+(function () {
+  const HV = (window.HandoffViewer = window.HandoffViewer || {});
 
   const $ = (id) => document.getElementById(id);
 

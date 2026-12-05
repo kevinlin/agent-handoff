@@ -41,7 +41,7 @@ The summary figures overlap by design, so never add them. No counter on this pag
 python3 "$HANDOFF_DIR/scripts/handoff-session-ui.py" [<receipt-file>] --repo "$REPO"
 ```
 
-With no argument it takes the newest saved receipt, which after a run that delegated no job is an earlier run's. It serves one page on `127.0.0.1` behind a per-run token: a timeline overview, the transcripts, the cost receipt, session facts and denials. `--port` picks the port, and `--no-open` prints the URL instead of opening it. The server runs until Ctrl-C, so keep the terminal open. It writes only cached transcript and cost-receipt pages, under `.handoff/`.
+With no argument it takes the newest saved receipt, which after a run that delegated no job is an earlier run's. It serves one page on `127.0.0.1` behind a per-run token: a timeline overview, the run's goal file, the transcripts, the cost receipt, session facts and denials. `--port` picks the port, and `--no-open` prints the URL instead of opening it. The server runs until Ctrl-C, so keep the terminal open. It writes only cached transcript and cost-receipt pages, under `.handoff/`.
 
 The overview is a hand-authored SVG timeline, a narrative illustration whose prose nothing verifies. The other tabs are the measured record. Drawing the SVG needs a model, so the script cannot do it. Act on what it reports:
 

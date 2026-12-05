@@ -9,12 +9,15 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 import time
 import unittest
+from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 import xml.etree.ElementTree as ET
 
@@ -360,7 +363,7 @@ class SessionTests(unittest.TestCase):
         payload = self.payload()
         urls = [payload['cost_url'], payload['overview']['image'], *(j['url'] for j in payload['jobs'])]
         self.assertTrue(all('?token=fixture-token' in url for url in urls))
-        html = ui.inject(ui.TEMPLATE.read_text(), payload)
+        html = ui.inject(ui.shell_template(), payload)
         self.assertNotIn('</script><img onerror=bad>', html)
         self.assertIn('\\u003c/script>', html)
         # All network sinks in the shell use these authenticated payload fields.
@@ -370,43 +373,260 @@ class SessionTests(unittest.TestCase):
         self.assertTrue(any('data.cost_url' in line for line in sources))
         self.assertTrue(any('job.url' in line for line in sources))
         self.assertTrue(any('data.overview.image' in line for line in sources))
-        for forbidden in ('innerHTML', 'outerHTML', 'insertAdjacentHTML', '<object', '<embed', 'src="/'):
+        for forbidden in ('outerHTML', 'insertAdjacentHTML', 'document.write', '<object', '<embed', 'src="/'):
             self.assertNotIn(forbidden, script)
+        # One HTML sink, fed only by the shared renderer. renderMarkdown escapes raw
+        # HTML and drops unsafe URL schemes; any other assignment would skip that.
+        sinks = [line.strip() for line in script.splitlines() if 'innerHTML' in line]
+        self.assertEqual(['node.innerHTML = inline ? HandoffViewer.renderInline(text) : '
+                          'HandoffViewer.renderMarkdown(text, {breaks: true});'], sinks)
+
+    HOSTILE_GOAL = (
+        '## Goal\nReview. <img src=x onerror=bad>\n\n[x](javascript:alert(1)) and ![a](javascript:x)\n'
+        '## Checkpoint Rule\n- stop\n- <img src=x onerror=bad>\n'
+        '## Tasks\n| id | task | jobId |\n| --- | --- | --- |\n'
+        '| T1 | <img src=x onerror=bad> [x](javascript:alert(1)) ![a](javascript:x) | job-a |\n'
+        '| T2 | - | job-b |\n\nstatus: pending | done\n'
+        '## Spec Review\nstatus: consensus\nround 1: job-x \u2014 ok\n'
+        '## Notes\nlast\n')
+
+    def run_shell(self, payload, hostile=False):
+        page = ui.inject(ui.shell_template(), payload)
+        return subprocess.run(['node', str(FIXTURES / 'check-shell.cjs')],
+                              input=json.dumps({'html': page, 'payload': payload, 'hostile': hostile}),
+                              text=True, capture_output=True)
 
     def test_shipped_shell_behavior_with_real_payloads(self):
         self.session.receipt['fields']['checks'] = '<img onerror=bad>'
+        goal = self.repo / '.handoff/goal.md'
         for rung in ('missing', 'unmapped', 'mapped'):
             if rung == 'unmapped':
                 self.diagram('<svg/>')
             elif rung == 'mapped':
                 self.diagram()
             for matched in (True, False):
+                # Hostile text in a section and in a task cell, for a matched goal and for
+                # the working-tree disclosure of an unmatched one (a task cell that is not
+                # an exact job id, so nothing matches and nothing turns into a button).
+                text = self.HOSTILE_GOAL if matched else self.HOSTILE_GOAL.replace('| job-a |', '| old-1 |').replace('| job-b |', '| old-2 |')
+                goal.write_text(text)
                 with self.subTest(rung=rung, matched=matched):
                     payload = self.payload()
-                    payload['goal']['matched'] = matched
-                    result = subprocess.run(['node', str(FIXTURES / 'check-shell.cjs')],
-                                            input=json.dumps({'html': ui.TEMPLATE.read_text(), 'payload': payload}),
-                                            text=True, capture_output=True)
+                    self.assertEqual(matched, payload['goal']['matched'])
+                    result = self.run_shell(payload, hostile=True)
                     self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                     self.assertIn('text-only evidence: OK', result.stdout)
+
+    def test_the_shell_shows_a_snapshot_goal_and_the_fixture_goal(self):
+        self.session.receipt['fields']['checks'] = '<img onerror=bad>'
+        for snapshot in (False, True):
+            with self.subTest(snapshot=snapshot):
+                if snapshot:
+                    self.snapshot().write_text((FIXTURES / 'goal.md').read_text())
+                    (self.repo / '.handoff/goal.md').unlink()
+                result = self.run_shell(self.payload())
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_the_shell_rejects_a_missing_markdown_block(self):
+        # The same page without the blocks the Goal tab needs must fail the check, not pass it.
+        payload = self.payload()
+        page = ui.inject(ui.shell_template(), payload)
+        for block in ui.MARKDOWN_BLOCKS:
+            with self.subTest(block=block):
+                broken = page.replace(f'<script id="{block}">', '<script id="x" type="text/plain">')
+                result = subprocess.run(['node', str(FIXTURES / 'check-shell.cjs')],
+                                        input=json.dumps({'html': broken, 'payload': payload}),
+                                        text=True, capture_output=True)
+                self.assertNotEqual(0, result.returncode)
+
+    def snapshot(self):
+        path = self.receipt.parent / 'goal-20260910T003000Z.md'
+        return path
 
     def test_goal_matched_unmatched_and_unparseable(self):
         goal = self.repo / '.handoff/goal.md'
         result = ui.read_goal(goal, {'job-a'})
         self.assertTrue(result['matched'])
         self.assertEqual(result['tasks']['rows'][0][-1], 'job-a')
+        self.assertEqual(['Goal', 'Checkpoint Rule', 'Spec Review', 'Delivery', 'Tasks'],
+                         [section['heading'] for section in result['sections']])
         result = ui.read_goal(goal, {'old-job'})
         self.assertFalse(result['matched'])
-        self.assertIn('Review the fixture run.', result['sections']['Goal'])
+        self.assertIn('Review the fixture run.', result['sections'][0]['text'])
         goal.write_text('## Goal\njob-a mentioned in prose only\n## Tasks\nnot a table with job-a')
         result = ui.read_goal(goal, {'job-a'})
         self.assertFalse(result['matched'])
         self.assertIsNone(result['tasks'])
-        self.assertEqual(result['sections']['Tasks'], 'not a table with job-a')
+        self.assertEqual(result['sections'][1], {'heading': 'Tasks', 'text': 'not a table with job-a'})
         template = ui.TEMPLATE.read_text()
         self.assertIn('no goal file matches this receipt', template)
         self.assertIn('Current working-tree goal', template)
-        self.assertIn("add($('goal'), 'details')", template)
+        self.assertIn("add($('goal-body'), 'details')", template)
+
+    def test_a_goal_that_names_an_id_only_in_prose_is_unmatched(self):
+        (self.repo / '.handoff/goal.md').write_text(
+            '## Goal\njob-a\n## Spec Review\nround 1: job-x \u2014 job-a was declined\n## Notes\njob-b\n')
+        path, result, source = self.session.goal()
+        self.assertFalse(result['matched'])
+        self.assertEqual(('working tree', self.repo / '.handoff/goal.md'), (source, path))
+
+    def test_a_matched_snapshot_beats_the_working_tree(self):
+        self.snapshot().write_text('## Goal\nfrom the snapshot\n## Tasks\n| id | jobId |\n| --- | --- |\n| T1 | job-b |\n')
+        path, result, source = self.session.goal()
+        self.assertEqual((self.snapshot(), 'snapshot'), (path, source))
+        self.assertTrue(result['matched'])
+        self.assertEqual('from the snapshot', result['sections'][0]['text'])
+        self.assertEqual('snapshot', self.payload()['goal']['source'])
+        self.assertEqual('from the snapshot', self.payload()['goal']['sections'][0]['text'])
+
+    def test_the_goal_falls_back_to_the_working_tree_when_the_snapshot_is_absent_or_unmatched(self):
+        path, result, source = self.session.goal()
+        self.assertEqual((self.repo / '.handoff/goal.md', 'working tree'), (path, source))
+        self.assertTrue(result['matched'])
+        self.assertEqual('working tree', self.payload()['goal']['source'])
+        # Present, but it names a job this receipt does not index.
+        self.snapshot().write_text('## Goal\nan older run\n## Tasks\n| id | jobId |\n| --- | --- |\n| T1 | job-old |\n')
+        path, result, source = self.session.goal()
+        self.assertEqual((self.repo / '.handoff/goal.md', 'working tree'), (path, source))
+        self.assertEqual('Review the fixture run.', result['sections'][0]['text'])
+
+    def test_with_nothing_matching_the_working_tree_is_returned_unmatched(self):
+        self.snapshot().write_text('## Tasks\n| id | jobId |\n| --- | --- |\n| T1 | job-old |\n')
+        (self.repo / '.handoff/goal.md').write_text('## Tasks\n| id | jobId |\n| --- | --- |\n| T1 | job-newer |\n')
+        payload = self.payload()
+        self.assertFalse(payload['goal']['matched'])
+        self.assertEqual('working tree', payload['goal']['source'])
+        self.assertIn('job-newer', payload['goal']['raw'])
+
+    def test_a_symlinked_snapshot_is_not_read_through(self):
+        outside = self.repo / 'outside.md'
+        outside.write_text('## Tasks\n| id | jobId |\n| --- | --- |\n| T1 | job-b |\n')
+        self.snapshot().symlink_to(outside)
+        path, _, source = self.session.goal()
+        self.assertEqual((self.repo / '.handoff/goal.md', 'working tree'), (path, source))
+
+    def test_the_diagram_prompt_names_the_goal_the_payload_uses(self):
+        # An unmatched snapshot beside a matching working-tree goal: both must say the working tree.
+        self.snapshot().write_text('## Tasks\n| id | jobId |\n| --- | --- |\n| T1 | job-old |\n')
+        payload = self.payload()
+        working = self.repo / '.handoff/goal.md'
+        self.assertEqual('working tree', payload['goal']['source'])
+        self.assertEqual(working, self.session.goal()[0])
+        self.assertIn(f'the matching goal at {working}', payload['prompt'])
+        self.assertIn(f'the matching goal at {working}', self.session.diagram_prompt())
+        self.assertNotIn(str(self.snapshot()), payload['prompt'])
+        # A matching snapshot is the one named.
+        self.snapshot().write_text((FIXTURES / 'goal.md').read_text())
+        self.assertIn(f'the matching goal at {self.snapshot()}', self.payload()['prompt'])
+        self.assertIn(f'the matching goal at {self.snapshot()}', self.session.diagram_prompt())
+
+    def test_the_diagram_prompt_names_no_goal_path_when_none_matches(self):
+        (self.repo / '.handoff/goal.md').write_text('## Goal\nunrelated\n')
+        for prompt in (self.payload()['prompt'], self.session.diagram_prompt()):
+            self.assertIn('no goal file matches this receipt, so read none', prompt)
+            self.assertNotIn('goal.md', prompt)
+        code, out, err = self._main()
+        self.assertEqual(3, code)
+        self.assertIn('no goal file matches this receipt', err)
+        self.assertNotIn('goal.md', err)
+        code, out, err = self._main('--allow-missing-diagram')
+        self.assertNotIn('goal.md', out)
+
+    def test_the_served_page_carries_each_injected_block_once_and_the_payload(self):
+        self.diagram()
+        server = self.serve()
+        with self.quiet():
+            status, headers, body = self.request(server, '/?token=fixture-token')
+        self.assertEqual(200, status)
+        page = body.decode()
+        for block in ui.MARKDOWN_BLOCKS:
+            self.assertEqual(1, page.count(f'<script id="{block}">'), block)
+        self.assertEqual(1, page.count('<script id="handoff-payload" '))
+        self.assertLess(page.index('<script id="vendor-marked">'), page.index('<script id="viewer-markdown">'))
+        self.assertLess(page.index('<script id="viewer-markdown">'), page.index("'use strict';"))
+        self.assertNotIn(ui.MARKDOWN_MARKER, page)
+        # Copied verbatim from the transcript viewer, not rewritten.
+        viewer = ui.transcript.DEFAULT_TEMPLATE.read_text()
+        for block in ui.MARKDOWN_BLOCKS:
+            found = re.search(rf'<script id="{block}"[^>]*>.*?</script>', viewer, re.S).group(0)
+            self.assertIn(found, page)
+        embedded = re.search(r'<script id="handoff-payload" type="application/json">(.*?)</script>', page, re.S).group(1)
+        self.assertEqual(self.payload()['goal'], json.loads(embedded)['goal'])
+        self.assertIn('id="tab-goal"', page)
+        self.assertLess(page.index('id="tab-overview"'), page.index('id="tab-goal"'))
+        self.assertLess(page.index('id="tab-goal"'), page.index('id="tab-transcript"'))
+        self.assertIn("img-src 'self'", headers['Content-Security-Policy'])
+
+    def test_a_viewer_missing_a_markdown_block_is_a_400_naming_the_block(self):
+        server = self.serve()
+        for block in ui.MARKDOWN_BLOCKS:
+            with self.subTest(block=block):
+                viewer = self.repo / 'viewer.html'
+                viewer.write_text(ui.transcript.DEFAULT_TEMPLATE.read_text().replace(f'<script id="{block}">', '<script>'))
+                with patch.object(ui.transcript, 'DEFAULT_TEMPLATE', viewer):
+                    with self.assertRaises(ValueError) as caught:
+                        ui.shell_template()
+                    self.assertEqual(f'transcript viewer has no {block} script block', str(caught.exception))
+                    with self.quiet():
+                        status, _, body = self.request(server, '/?token=fixture-token')
+                self.assertEqual(400, status)
+                self.assertIn(f'has no {block} script block', body.decode())
+
+    def test_a_shell_without_the_markdown_slot_is_refused(self):
+        template = self.repo / 'shell.html'
+        template.write_text(ui.TEMPLATE.read_text().replace(ui.MARKDOWN_MARKER, ''))
+        with patch.object(ui, 'TEMPLATE', template):
+            with self.assertRaises(ValueError) as caught:
+                ui.shell_template()
+        self.assertEqual('session shell has no markdown slot', str(caught.exception))
+
+    def test_every_receipt_of_a_session_keeps_its_own_goal_after_later_runs(self):
+        """Two runs in one session folder, each saved by make-receipt.py with its own
+        goal; the working goal.md then moves on to a third run's."""
+        repo = Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(shutil.rmtree, repo)
+        base = datetime.now(timezone.utc).replace(microsecond=0) - timedelta(hours=3)
+        def stamped(moment):
+            return moment.strftime('%Y-%m-%dT%H:%M:%SZ')
+        def goal_for(job, text):
+            return (f'# Handoff Goal\n\n## Goal\n{text}\n\n## Tasks\n| id | task | jobId |\n'
+                    f'| --- | --- | --- |\n| T1 | build | {job} |\n')
+        receipts = {}
+        for number in (1, 2):
+            started = base + timedelta(hours=number - 1)
+            ended = started + timedelta(minutes=5)
+            job = repo / '.handoff/jobs' / f'job-run{number}'
+            job.mkdir(parents=True)
+            (job / 'meta').write_text(f'backend=codex\nsubmitted_at={stamped(started + timedelta(minutes=1))}\n'
+                                      'model=fixture\nrole=fast_worker\neffort=high\n')
+            (job / 'exit_code').write_text('0')
+            os.utime(job / 'exit_code', ((started + timedelta(minutes=2)).timestamp(),) * 2)
+            (job / 'log.jsonl').write_text('')
+            (job / 'prompt.md').write_text('prompt')
+            (repo / '.handoff/goal.md').write_text(goal_for(f'job-run{number}', f'goal of run {number}'))
+            made = subprocess.run(
+                [sys.executable, str(ROOT / 'scripts/make-receipt.py'), '--repo', str(repo),
+                 '--phase', 'review', '--claude-session', 'multi-run', '--checks', 'unittest',
+                 '--codex-jobs', '1', '--scope', 'project', '--config-source', 'project',
+                 '--roles-used', '[]', '--started-at', stamped(started), '--ended-at', stamped(ended)],
+                capture_output=True, text=True, env={k: v for k, v in os.environ.items() if k != SESSION_ENV})
+            self.assertEqual(0, made.returncode, made.stderr)
+            self.assertIn('goal: ', made.stderr)
+            receipts[number] = ended.strftime('%Y%m%dT%H%M%SZ')
+        # The run that is now under way has a third goal, and no receipt yet.
+        (repo / '.handoff/goal.md').write_text(goal_for('job-run3', 'goal of run 3'))
+        folders = list((repo / '.handoff/sessions').iterdir())
+        self.assertEqual(1, len(folders), folders)
+        for number, run in receipts.items():
+            with self.subTest(run=number):
+                session = ui.Session(repo, str(folders[0] / f'receipt-{run}.md'))
+                with patch.object(ui.transcript, '_is_ignored', return_value=True):
+                    payload = session.payload('fixture-token')
+                self.assertTrue(payload['goal']['matched'])
+                self.assertEqual('snapshot', payload['goal']['source'])
+                self.assertEqual(f'goal of run {number}', payload['goal']['sections'][0]['text'])
+                self.assertEqual(folders[0] / f'goal-{run}.md', session.goal()[0])
+                self.assertIn(f'the matching goal at {folders[0] / f"goal-{run}.md"}', payload['prompt'])
 
     def test_denials_all_backends_join_missing_start_and_terminal_result(self):
         job = self.session.job_dir('job-a')

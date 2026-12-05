@@ -52,7 +52,7 @@ What the generator measures itself:
 - The five `*_job_durations`, from each job's `submitted_at` and `exit_code`, split by backend. Jobs left from an earlier run are excluded, and one still running reads `running`. When no job falls inside the window, the generator refuses the receipt.
 - `receipt_schema_version`, which is always `8`.
 
-The receipt is saved to `.handoff/sessions/<date>_<claude_session>/receipt-<stamp>.md`. `/agent-handoff cost-receipt` and `/agent-handoff visualise` read that file, so a run that only printed the block leaves both with nothing. `--no-save` is for one case: a past run's receipt regenerated with `--ended-at` that should not leave a second file. `validate-receipt.py <file>` re-checks a saved receipt. Regenerate one that fails with the current generator. Never patch it by hand.
+The receipt is saved to `.handoff/sessions/<date>_<claude_session>/receipt-<stamp>.md`. When `.handoff/goal.md` names a job the receipt indexes, a copy is saved beside it as `goal-<stamp>.md`, so finish the goal file before you generate the receipt. A `goal: not saved` line on stderr is expected after a tryout. `/agent-handoff cost-receipt` and `/agent-handoff visualise` read that file, so a run that only printed the block leaves both with nothing. `--no-save` is for one case: a past run's receipt regenerated with `--ended-at` that should not leave a second file. `validate-receipt.py <file>` re-checks a saved receipt. Regenerate one that fails with the current generator. Never patch it by hand.
 
 ## Reporting back
 

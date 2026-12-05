@@ -10,7 +10,7 @@ Shipping in **v3.7.2**.
 
 ### Scope
 
-Covered: the `/agent-handoff visualise` command, the loopback server behind it, the session shell page, the overview tab and its hotspot contract, and the two new read-only tabs.
+Covered: the `/agent-handoff visualise` command, the loopback server behind it, the session shell page, the overview tab and its hotspot contract, the goal tab (from v4.1.0), and the two read-only tabs added in v3.7.2.
 
 | Out of scope | Where it lives |
 | --- | --- |
@@ -30,7 +30,7 @@ The overview is a **hand-authored SVG** produced by a diagram model reading the 
 - Its **lane map is checked against evidence** — every lane must name a job the receipt indexes, every indexed job must have a lane, and every declared window must match the measured one. A diagram generated for a different receipt cannot render silently under this one.
 - Its **prose is not checked**. A wrong token figure in the subtitle will display. This is the accepted cost of choosing a hand-authored overview over a generated chart, and it is recorded here so it is not later mistaken for an oversight.
 
-Nothing else on the page is narrative. The job table, the session facts, the denial list, the anomaly list, and every discrepancy the verification reports are read from files the run wrote.
+Nothing else on the page is narrative. The job table, the session facts, the denial list, the anomaly list, and every discrepancy the verification reports are read from files the run wrote. The goal tab shows a file the driver wrote during the run. It is labelled as that file and attributed by jobId, never summarised.
 
 ---
 
@@ -61,7 +61,7 @@ Every route is a GET. Nothing outside `.handoff/sessions/` is written, and nothi
 
 | Route | Serves |
 | --- | --- |
-| `/` | the shell, `assets/session-view.html`, session payload injected by `handoff_runtime.inject` |
+| `/` | the shell, `assets/session-view.html`, with the transcript viewer's markdown blocks spliced in and the session payload injected by `handoff_runtime.inject` |
 | `/diagram.svg` | the SVG bytes for this receipt, when one exists |
 | `/transcript/<jobId>` | that job's transcript page, rendered on demand and cached as `transcript-<jobId>.html` in its owner's session folder (the newest receipt indexing the job), the same path `render-transcript.py` writes |
 | `/cost-receipt` | the cost receipt HTML, rendered on demand as `cost-receipt-<stamp>.html` into the receipt's session folder |
@@ -103,6 +103,8 @@ A job the receipt indexes as `running` has no measured end. It is shown as `runn
 | `main(["--no-open", ...])` | `render-cost-receipt.py` | the cost receipt rendering |
 | `main`, `_is_ignored` | `render-transcript.py` | per-job transcript rendering and the git-ignore check. `resolve` is deliberately **not** borrowed |
 | `read_meta`, `job_state`, `inject` | `handoff_runtime.py` | job facts and payload injection |
+| `parse_goal`, `goal_job_ids` | `handoff_runtime.py` | goal sections and attribution, shared with `make-receipt.py` |
+| `<script id="vendor-marked">`, `<script id="viewer-markdown">` | `assets/transcript-viewer.html`, spliced in verbatim | the goal tab's markdown, under the transcript's own escaping overrides |
 
 Loaded through the `importlib` spec pattern `handoff-setup-ui.py` already uses on `handoff-setup.py`, because the filenames carry hyphens. Renderers are called in process with `--no-open` rather than by subprocess: one interpreter, and the existing exit-code and warning behaviour is inherited rather than re-derived.
 
@@ -219,20 +221,37 @@ Computed server-side before the page renders, and reported as one banner:
 
 ---
 
+## The goal tab
+
+From v4.1.0 the run's goal file has its own tab, second after the overview. It is the one place on the page that says why the run did what it did: the plan, the split, the spec review's dispositions, the rulings and the driver's notes.
+
+### Which goal file, and when it is shown
+
+`.handoff/goal.md` is rewritten for each run, so the working-tree copy normally describes a different run from the one an older receipt indexes. When v3.7.2 shipped, this repo's newest receipt indexed the v3.7.1 permission-mode work while `goal.md` described the v3.7.2 visualisation feature. A tab that printed both together would have given a confident, coherent and wrong account of a run, which is worse than showing nothing.
+
+So the association is established, not assumed. `Session.goal()` makes the one selection that the tab and the diagram prompt both use:
+
+1. The copy `make-receipt.py` saved with this receipt, `goal-<stamp>.md` in the session folder, when it names a job the receipt indexes.
+2. Otherwise the working tree's `goal.md`, under the same rule. This is the path for a receipt written before v4.1.0.
+3. Otherwise "no goal file matches this receipt". The working tree's `goal.md` stays reachable behind a disclosure labelled as the current goal, never presented as this run's.
+
+"Names a job" is `goal_job_ids` in `handoff_runtime.py`, the function the generator uses to decide whether to save the copy at all. It reads only the fields where the flow records this run's job ids. These are the Tasks `jobId` column, read by token, the id on each `## Spec Review` round line, and the jobId field of each `## Arbitration` line. A job cited in a reason or a note does not count. The design of that rule is in `design_agent-handoff-evidence.md`, *The run's goal is kept with its receipt*.
+
+The tab says where its file came from: saved with this receipt, or the working tree's goal matched by jobId. The tab skips a copy that exists but no longer matches. That happens when its receipt was regenerated over a different window, and then the copy describes no run this page shows.
+
+### Rendering
+
+`parse_goal` splits the file at `## ` headings, skipping any inside a fenced block, and keeps the sections in file order, repeats included. The Tasks pipe table is parsed structurally, and each jobId this receipt indexes becomes a button into its transcript tab. The rest of the section, such as the status legend, renders after the table. A table that does not parse is rendered with the rest of the section, and its jobIds then attribute nothing.
+
+Section bodies and task cells render as markdown. `goal.md` is written by a driver and a monitor loop. Its Notes are nested lists of paths and commands, and they are hard to read as a plain text block. Section bodies keep their line breaks (`breaks: true`, passed per call), because the template writes the Spec Review status and each round on a line of its own. Task cells render inline, so a `-` placeholder stays `-` and does not become an empty list item. The page reuses the transcript page's renderer. The server splices two script blocks from `assets/transcript-viewer.html` into the shell verbatim: `vendor-marked` (marked v15.0.12) and `viewer-markdown`, which holds `escapeHtml`, `safeHref`, the three renderer overrides, `renderMarkdown` and `renderInline`. One copy of the escaping rules serves both pages, and the transcript page still runs as a dropped-file viewer with no server. If a block is missing, the server answers 400 and sends no page.
+
+The output of those two functions is the shell's only `innerHTML` sink. Every other value still reaches the DOM through `textContent`. Raw HTML in the goal file shows as visible text. A link or image outside `http:`, `https:`, `mailto:` and `#` shows as text. The shell's `img-src 'self'` keeps an allowed remote image from loading, so a URL in a goal file cannot fetch anything when the tab opens.
+
+---
+
 ## The session facts tab
 
-From the receipt: phase, duration, checks, anomalies, `roles_used` with each entry's `verified` flag as it stands, scope, `config_source`, and the schema version. Those belong to the selected receipt by construction.
-
-`.handoff/goal.md` does not. There is exactly one goal file, it lives in the working tree, and it describes whatever run is current — which is normally **not** the run an older receipt indexes. In this repo today the newest receipt indexes the v3.7.1 permission-mode work while `goal.md` describes the v3.7.2 visualisation feature, so a tab that read both and printed them together would produce a confident, coherent, wrong account of a run. That is worse than showing nothing.
-
-So the association is established, not assumed: the jobIds in the goal file's `## Tasks` table are intersected with the jobIds the receipt indexes.
-
-| Intersection | Session facts shows |
-| --- | --- |
-| non-empty | the goal file as this run's, with Goal, Checkpoint Rule, Spec Review, Delivery and the task table, each jobId linking to its transcript tab |
-| empty | "no goal file matches this receipt" — the working tree's `goal.md` is reachable behind an explicit disclosure labelled as the current goal, never presented as this run's |
-
-`goal.md` is free-form prose written by a driver and a monitor loop, so only the pipe table is parsed structurally. The other sections render as plain text blocks. A table that does not parse shows its raw section rather than an error, and the intersection is then empty, so the file is labelled rather than attributed.
+From the receipt: phase, duration, checks, anomalies, `roles_used` with each entry's `verified` flag as it stands, scope, `config_source`, and the schema version. Those belong to the selected receipt by construction. Until v4.1.0 this tab also showed part of the goal file. That moved to the goal tab, and this tab now holds only the receipt.
 
 `load_receipt` validates run membership and the fields the cost receipt reads; it does not validate everything this tab consumes. A malformed `roles_used` renders as `not recorded` for that row rather than an empty list, which would read as "no roles were used".
 
@@ -276,7 +295,8 @@ The git-ignore check `render-transcript.py` already performs is surfaced in the 
 | A half-written page is not served | one render lock per output path | a truncated transcript |
 | A diagram cannot script on this origin | no `script-src` on `/diagram.svg` | an SVG opened directly reading every other route |
 | Captured output cannot fetch outward | `img-src 'self' data:` on the framed routes | a URL in worker output phoning home when a transcript is opened |
-| A goal file is not attributed to a run it does not belong to | jobId intersection with the receipt's index | a coherent, wrong account of a run |
+| A goal file is not attributed to a run it does not belong to | `goal_job_ids` on recorded id fields only, intersected with the receipt's index, applied to the saved copy and to the working tree | a coherent, wrong account of a run |
+| Goal markdown never becomes active markup | the transcript viewer's overrides spliced in verbatim, one `innerHTML` sink, `img-src 'self'` | an active handler or an outbound fetch from a driver-written file |
 | A declared window is checked against a measured one | `t0`/`t1` on every lane | a verification that compares a value to itself |
 | A committed transcript is noticed | `_is_ignored`, surfaced in the shell | captured shell output in Git history |
 
@@ -331,6 +351,9 @@ New coverage in `tests/test_session_ui.py`:
 - a subresource URL carrying its token
 - SVG root parsing with valid, absent, and malformed attributes
 - goal-to-receipt intersection: matched, unmatched, and an unparseable task table
+- goal selection (v4.1.0): a matching saved copy wins over the working tree; an absent or non-matching copy falls back to the working tree; the diagram prompt names the same file the tab shows; two runs saved in one session folder each reopen with their own goal after the working tree moves to a third
+- goal attribution reads recorded id fields only: a jobId cited only in a review reason, a ruling or a note does not match
+- the served shell carries each spliced markdown block exactly once, and its one `innerHTML` sink is fed only by `renderMarkdown`; `check-shell.cjs` runs the served page with hostile markdown in a goal section and a task cell and checks every rendered fragment against the transcript tests' tag, attribute and scheme allowlist
 - denial extraction per backend: the copilot `toolCallId` join, a denial whose start event is missing, a claude job with no terminal result reading `not yet available`, and codex reporting none rather than zero
 - `tests/test_session_ui.py` checks that cursor rejections are reported and an unknown backend is not read as copilot
 - antigravity denial extraction: the count comes from the `result` event's `denied_actions` list, a log with no `result` event reads `not reported (antigravity)` rather than zero, an unexpected shape is skipped rather than fatal, and an antigravity job reports its denials in the session payload

@@ -102,7 +102,7 @@ main { max-width:90rem; margin:0 auto;
   [role=tablist] { flex-wrap:nowrap; overflow-x:auto; scrollbar-width:none; }
 }
 [role=tabpanel] { padding-top:4px; min-width:0; }
-[role=tabpanel] > h2:first-child { margin-top:0; }
+[role=tabpanel] > h2:first-child, #goal-body > h2:first-child { margin-top:0; }
 
 h2 { margin:1.4rem 0 .6rem; font:600 15px/1.3 var(--mono); letter-spacing:.06em;
   text-transform:uppercase; color:var(--muted); }
@@ -164,6 +164,19 @@ td:first-child, th:first-child { position:sticky; left:0; z-index:1;
 th:first-child { z-index:3; }
 /* Goal task cells are sentences; nowrap ran them past the right edge. */
 #goal td { white-space:normal; }
+/* Rendered goal markdown (the Goal tab's sections and cells), on the existing tokens. */
+.md > :first-child { margin-top:0; }
+.md > :last-child { margin-bottom:0; }
+.md p { margin:.3rem 0 .7rem; }
+.md ul, .md ol { margin:.3rem 0 .8rem; padding-left:1.4rem; }
+.md li { margin:.15rem 0; }
+.md a { color:var(--cobalt); }
+.md code { padding:.05rem .3rem; border-radius:4px; background:var(--cobalt-soft);
+  font:12px/1.5 var(--mono); overflow-wrap:anywhere; }
+.md pre code { padding:0; background:none; }
+.md blockquote { margin:.3rem 0 .8rem; padding-left:.8rem; border-left:3px solid var(--line);
+  color:var(--muted); }
+.md img { max-width:100%; }
 /* Receipt facts: key and value pairs, two columns, four from 62rem. A long or
    structured value takes the full row so a short one never sits beside a wall. */
 .facts { display:grid; grid-template-columns:auto minmax(0,1fr); gap:.6rem 1.25rem;
@@ -252,6 +265,7 @@ summary { cursor:pointer; font:600 12px/1.4 var(--mono); letter-spacing:.06em;
 <div id="warnings"></div>
 <div role="tablist" aria-label="Session views">
 <button id="tab-overview" role="tab" aria-controls="overview" aria-selected="true">Overview</button>
+<button id="tab-goal" role="tab" aria-controls="goal" aria-selected="false" tabindex="-1">Goal</button>
 <button id="tab-transcript" role="tab" aria-controls="transcript" aria-selected="false" tabindex="-1">Transcript</button>
 <button id="tab-cost" role="tab" aria-controls="cost" aria-selected="false" tabindex="-1">Cost receipt</button>
 <button id="tab-facts" role="tab" aria-controls="facts" aria-selected="false" tabindex="-1">Session facts</button>
@@ -265,15 +279,17 @@ summary { cursor:pointer; font:600 12px/1.4 var(--mono); letter-spacing:.06em;
 <div id="generation" hidden><h2>Generate the missing diagram</h2><button id="copy" class="action" type="button">Copy baoyu-diagram prompt</button><p id="copy-status" role="status"></p><pre id="prompt"></pre></div>
 </div><div class="card"><h2>Indexed jobs <span id="shown" aria-live="polite"></span></h2><div id="tally" class="tally" role="group" aria-label="Filter indexed jobs" hidden></div><div id="jobs" class="scroll" tabindex="0" aria-label="Indexed jobs table"></div></div></div>
 </section>
+<section id="goal" role="tabpanel" aria-labelledby="tab-goal" tabindex="0" hidden><div id="goal-body"></div></section>
 <section id="transcript" role="tabpanel" aria-labelledby="tab-transcript" tabindex="0" hidden>
 <label for="job-select">Job transcript</label> <select id="job-select"></select><p id="no-jobs" hidden>No indexed jobs</p>
 <iframe id="transcript-frame" title="Delegated job transcript" hidden></iframe>
 </section>
 <section id="cost" role="tabpanel" aria-labelledby="tab-cost" tabindex="0" hidden><iframe id="cost-frame" title="Measured cost receipt"></iframe></section>
-<section id="facts" role="tabpanel" aria-labelledby="tab-facts" tabindex="0" hidden><h2>Receipt facts</h2><dl id="receipt-facts" class="facts"></dl><div id="goal"></div></section>
+<section id="facts" role="tabpanel" aria-labelledby="tab-facts" tabindex="0" hidden><h2>Receipt facts</h2><dl id="receipt-facts" class="facts"></dl></section>
 <section id="denials" role="tabpanel" aria-labelledby="tab-denials" tabindex="0" hidden><h2>Permission denials</h2><p>A denied tool call does not move a job's exit code.</p><div id="denial-list"></div><h2>Anomalies</h2><h3>Recorded in the receipt</h3><pre id="receipt-anomalies"></pre><h3>Found in job files</h3><div id="anomaly-list"></div></section>
 </main>
 <script id="handoff-payload" type="application/json">{}</script>
+<!-- handoff-markdown-blocks -->
 <script>
 'use strict';
 const data = JSON.parse(document.getElementById('handoff-payload').textContent);
@@ -470,23 +486,45 @@ for (const [key, value] of Object.entries(data.facts)) {
     if (UNMEASURED.includes(text)) detail.className = 'unmeasured';
   }
 }
+// The one place this shell turns text into markup. renderMarkdown escapes raw
+// HTML and drops unsafe URL schemes, so every other node here is built with
+// textContent and nothing else may assign HTML.
+// A task cell is inline (a lone "-" must stay "-", not become a list item); a section
+// body is block markdown with line breaks kept, as its status and round lines are one per line.
+function markdown(parent, text, inline) {
+  const node = add(parent, inline ? 'span' : 'div');
+  node.className = 'md';
+  node.innerHTML = inline ? HandoffViewer.renderInline(text) : HandoffViewer.renderMarkdown(text, {breaks: true});
+  return node;
+}
 function goalContent(parent) {
-  for (const name of ['Goal', 'Checkpoint Rule', 'Spec Review', 'Delivery']) {
-    add(parent, 'h3', name); add(parent, 'pre', data.goal.sections[name] ?? 'not recorded');
-  }
-  add(parent, 'h3', 'Tasks');
-  if (!data.goal.tasks) { add(parent, 'pre', data.goal.sections.Tasks ?? 'not recorded'); return; }
-  const wrap = add(parent, 'div'); wrap.className = 'scroll'; wrap.tabIndex = 0;
-  table(wrap, data.goal.tasks.headers, data.goal.tasks.rows, (cell, value, index) => {
-    const id = value.replace(/^`|`$/g, '');
-    if (data.goal.tasks.headers[index] === 'jobId' && data.jobs.some(job => job.job_id === id)) jobButton(cell, id);
-    else cell.textContent = value;
+  // The table belongs to the first Tasks section; a repeated heading is plain text.
+  const tasksAt = data.goal.sections.findIndex(section => section.heading === 'Tasks');
+  data.goal.sections.forEach((section, index) => {
+    add(parent, 'h3', section.heading);
+    if (index === tasksAt && data.goal.tasks) {
+      const wrap = add(parent, 'div'); wrap.className = 'scroll'; wrap.tabIndex = 0;
+      table(wrap, data.goal.tasks.headers, data.goal.tasks.rows, (cell, value, column) => {
+        const id = value.replace(/^`|`$/g, '');
+        if (data.goal.tasks.headers[column] === 'jobId' && data.jobs.some(job => job.job_id === id)) jobButton(cell, id);
+        else markdown(cell, value, true);
+      });
+    }
+    if (section.text) markdown(parent, section.text);
   });
 }
-if (data.goal.matched) { add($('goal'), 'h2', 'Goal for this run'); goalContent($('goal')); }
-else {
-  add($('goal'), 'p', 'no goal file matches this receipt');
-  if (data.goal.raw) { const details = add($('goal'), 'details'); add(details, 'summary', 'Current working-tree goal'); goalContent(details); }
+if (data.goal.matched) {
+  add($('goal-body'), 'h2', 'Goal for this run');
+  add($('goal-body'), 'p', data.goal.source === 'snapshot' ? 'Saved with this receipt'
+    : 'Working-tree goal.md, matched by jobId').className = 'banner';
+  goalContent($('goal-body'));
+} else {
+  add($('goal-body'), 'p', 'no goal file matches this receipt');
+  if (data.goal.raw) {
+    const details = add($('goal-body'), 'details');
+    add(details, 'summary', 'Current working-tree goal');
+    goalContent(details);
+  }
 }
 function jobTable(parent, header, rows) {
   if (!rows.length) return;

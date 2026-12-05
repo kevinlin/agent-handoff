@@ -8,6 +8,15 @@ the target repo's .handoff/sessions/<date>_<claude_session>/ unless --no-save
 says otherwise. The folder is looked up by session id: a session that already
 has one keeps it, and a new one takes the date of the receipt's own stamp.
 
+A save also keeps the run's goal: .handoff/goal.md is rewritten per run, so a
+copy goes beside the receipt as goal-<stamp>.md (same stamp). It is written only
+when goal.md records a jobId the receipt indexes (Tasks jobId column, a Spec
+Review round id, or an Arbitration ruling's jobId), never for a goal that merely
+mentions one, so a tryout or a regenerated past receipt cannot take the current
+run's goal. The copy is published atomically from the one read the check ran on,
+and before the receipt: a failed copy exits 1 with no receipt saved, so a retry
+writes both. --no-save writes neither file.
+
 Usage:
     python3 make-receipt.py --start --repo PATH        # Phase 0: stamp the start
     python3 make-receipt.py --phase "final fix" [--claude-session ID] \
@@ -59,6 +68,7 @@ import importlib.util
 import os
 import re
 import sys
+import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -66,7 +76,8 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 from handoff_runtime import (  # noqa: E402
-    SESSION_ENV, EvidencePathError, legacy_layout_note, session_path)
+    SESSION_ENV, EvidencePathError, goal_job_ids, legacy_layout_note, parse_goal,
+    receipt_job_ids, session_path)
 
 
 def load_validator():
@@ -185,6 +196,40 @@ def no_job_in_window(durations: dict[str, str], started: datetime, ended: dateti
         "session window is wrong: check .handoff/session-start against the job "
         "directories, or pass --started-at/--ended-at"
     ]
+
+
+def goal_snapshot(repo: str, receipt: str) -> tuple[bytes | None, str]:
+    """`goal.md` read once, as bytes, and the verdict on it: (bytes, "") when it
+    records a job this receipt indexes, else (None, the reason it was not kept).
+
+    The guard and the copy share these bytes, so a goal-sync.py write between the
+    two cannot make the file that was checked differ from the file that is saved.
+    """
+    goal = Path(repo).resolve() / ".handoff" / "goal.md"
+    try:
+        raw = goal.read_bytes()
+    except FileNotFoundError:
+        return None, f"no goal file at {goal}"
+    except OSError as error:
+        return None, f"cannot read {goal}: {error}"
+    recorded = goal_job_ids(parse_goal(raw.decode("utf-8", errors="replace")))
+    if not recorded & receipt_job_ids(receipt):
+        return None, "goal.md records no jobId this receipt indexes"
+    return raw, ""
+
+
+def publish_atomically(path: Path, data: bytes) -> None:
+    """Write `data` to `path` through a temp file in the same folder, so a reader
+    never sees half a file and a failure leaves any earlier copy as it was."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    handle, temp = tempfile.mkstemp(dir=path.parent, prefix=".goal-", suffix=".tmp")
+    try:
+        with os.fdopen(handle, "wb") as out:
+            out.write(data)
+        os.replace(temp, path)
+    except BaseException:
+        Path(temp).unlink(missing_ok=True)
+        raise
 
 
 def resolve_session(flag: str | None, inside: str) -> tuple[str | None, str | None]:
@@ -322,7 +367,7 @@ def main() -> int:
 
     # The output file is checked with the rest, before the receipt is printed: a
     # symlink standing where it goes would send the write somewhere else.
-    save_path = None
+    save_path = goal_path = None
     if not args.no_save:
         stamp = ended.strftime("%Y%m%dT%H%M%SZ")
         try:
@@ -330,9 +375,25 @@ def main() -> int:
             # existing one is found by session id whatever date this run has.
             save_path = session_path(args.repo, session_id, f"receipt-{stamp}.md",
                                      date=ended.strftime("%Y%m%d"))
+            goal_path = session_path(args.repo, session_id, f"goal-{stamp}.md",
+                                     date=ended.strftime("%Y%m%d"))
         except EvidencePathError as error:
             print(f"FAIL {error}", file=sys.stderr)
             return 1
+
+        # Before the receipt is printed or written: a failed copy then leaves no
+        # receipt, and the retry writes both. The prefix is `goal:`, not `saved:`,
+        # because the migration greps transcripts for the receipt's `saved:` line.
+        snapshot, reason = goal_snapshot(args.repo, receipt)
+        if snapshot is None:
+            print(f"goal: not saved ({reason})", file=sys.stderr)
+        else:
+            try:
+                publish_atomically(goal_path, snapshot)
+            except OSError as error:
+                print(f"FAIL cannot save the goal snapshot to {goal_path}: {error}", file=sys.stderr)
+                return 1
+            print(f"goal: {goal_path}", file=sys.stderr)
 
     print(receipt)
 

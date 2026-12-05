@@ -92,13 +92,14 @@ test('rows come back in source order', () => {
   assert.deepEqual(positions, [...positions].sort((a, b) => a - b));
 });
 
-// The render block needs marked, so build a context with both.
+// The markdown and render blocks need marked, so build a context with all three.
 let cachedViewer = null;
 function renderContext() {
   if (cachedViewer) return cachedViewer;
   globalThis.window = globalThis.window || {};
   vm.runInThisContext(blockOf('vendor-marked'));   // defines `marked`
   vm.runInThisContext(blockOf('viewer-normalize'));
+  vm.runInThisContext(blockOf('viewer-markdown'));  // the block the session page also injects
   vm.runInThisContext(blockOf('viewer-render'));
   cachedViewer = globalThis.window.HandoffViewer;
   return cachedViewer;
@@ -210,6 +211,58 @@ test('ordinary markdown still works', () => {
   assert.match(rendered, /<h1>H<\/h1>/);
   assert.match(rendered, /<li>a<\/li>/);
   assert.match(rendered, /<code class="language-js">/);
+});
+
+test('viewer-markdown runs on vendor-marked alone, as the session page injects it', () => {
+  // A fresh context holding only the two blocks the session shell copies in:
+  // neither viewer-normalize nor viewer-render may be a hidden dependency.
+  const sandbox = {};
+  sandbox.window = sandbox;
+  vm.createContext(sandbox);
+  vm.runInContext(blockOf('vendor-marked'), sandbox);
+  vm.runInContext(blockOf('viewer-markdown'), sandbox);
+  const HV = sandbox.HandoffViewer;
+  assert.deepEqual(Object.keys(HV).sort(), ['escapeHtml', 'renderInline', 'renderMarkdown', 'safeHref']);
+  assert.match(HV.renderMarkdown('**x** <img src=x onerror=bad>'), /<strong>x<\/strong> &lt;img src=x onerror=bad&gt;/);
+  assert.doesNotMatch(HV.renderMarkdown('[a](javascript:alert(1))'), /<a /);
+});
+
+const HOSTILE = ['<img src=x onerror=bad>', '[x](javascript:alert(1))', '![a](javascript:x)',
+  '[a](data:text/html;base64,PHN2Zz4=)'].join(' ');
+
+test('renderMarkdown forwards options and keeps the overrides', () => {
+  const HV = renderContext();
+  const text = 'status: consensus\nround 1: job-x \u2014 ok';
+  assert.match(HV.renderMarkdown(text, { breaks: true }), /status: consensus<br>\s*round 1/);
+  // Per call only: the default is the transcript's own rendering, unchanged.
+  assert.doesNotMatch(HV.renderMarkdown(text), /<br>/);
+  assert.doesNotMatch(HV.renderMarkdown(text, { breaks: true }), /<ul>/);
+  const rendered = HV.renderMarkdown(HOSTILE, { breaks: true });
+  assert.deepEqual(markupViolations(rendered), []);
+  assert.match(rendered, /&lt;img src=x onerror=bad&gt;/);
+  assert.doesNotMatch(rendered, /<a[^>]+href="javascript:/i);
+  assert.match(rendered, /javascript:alert\(1\)/);
+});
+
+test('renderInline renders a placeholder as text and keeps the overrides', () => {
+  const HV = renderContext();
+  assert.equal(HV.renderInline('-'), '-');
+  assert.equal(HV.renderInline(''), '');
+  assert.equal(HV.renderInline(null), '');
+  assert.doesNotMatch(HV.renderMarkdown('-'), /^-$/);   // block rendering is what made it a list
+  assert.match(HV.renderInline('**a** and `b`'), /<strong>a<\/strong> and <code>b<\/code>/);
+  const rendered = HV.renderInline(HOSTILE);
+  assert.deepEqual(markupViolations(rendered), []);
+  assert.match(rendered, /&lt;img src=x onerror=bad&gt;/);
+  assert.doesNotMatch(rendered, /<a[^>]+href="javascript:/i);
+  assert.match(rendered, /javascript:alert\(1\)/);
+  assert.doesNotMatch(rendered, /<p>/);
+});
+
+test('renderMarkdown with options does not leak them into the next default call', () => {
+  const HV = renderContext();
+  HV.renderMarkdown('a\nb', { breaks: true });
+  assert.doesNotMatch(HV.renderMarkdown('a\nb'), /<br>/);
 });
 
 test('safeHref accepts the four schemes and rejects the rest', () => {

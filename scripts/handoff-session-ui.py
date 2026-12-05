@@ -24,7 +24,8 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 from handoff_runtime import (
-    inject, job_state, read_meta, run_date, run_stamp, session_path, transcript_path)
+    EvidencePathError, goal_job_ids, inject, job_state, parse_goal, read_meta, run_date,
+    run_stamp, session_path, transcript_path)
 
 
 def load_module(name):
@@ -37,6 +38,10 @@ def load_module(name):
 transcript = load_module('render-transcript')
 cost = load_module('render-cost-receipt')
 TEMPLATE = SCRIPT_DIR.parent / 'assets' / 'session-view.html'
+# Where the shell takes the transcript viewer's markdown blocks, in this order:
+# the renderer needs `marked` defined before it runs.
+MARKDOWN_MARKER = '<!-- handoff-markdown-blocks -->'
+MARKDOWN_BLOCKS = ('vendor-marked', 'viewer-markdown')
 SAFE_ID = re.compile(r'[A-Za-z0-9._-]+')
 CSP = {
     'shell': "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src 'self'; frame-src 'self'; connect-src 'self'; frame-ancestors 'none'",
@@ -163,29 +168,26 @@ def reconcile(lane_map, jobs):
 
 def read_goal(path, indexed):
     raw = path.read_text(encoding='utf-8', errors='replace') if path.is_file() else ''
-    sections = {}
-    heading = None
-    for line in raw.splitlines():
-        if line.startswith('## '):
-            heading = line[3:].strip()
-            sections[heading] = []
-        elif heading:
-            sections[heading].append(line)
-    sections = {key: '\n'.join(lines).strip() for key, lines in sections.items()}
-    task_text = sections.get('Tasks', '')
-    lines = [line.strip() for line in task_text.splitlines() if line.strip().startswith('|')]
-    table = None
-    if len(lines) >= 2:
-        cells = [[cell.strip() for cell in line.strip('|').split('|')] for line in lines]
-        headers = cells[0]
-        if ('jobId' in headers and len(set(headers)) == len(headers)
-                and all(len(row) == len(headers) for row in cells)
-                and all(re.fullmatch(r':?-{3,}:?', cell) for cell in cells[1])):
-            table = {'headers': headers, 'rows': cells[2:]}
-    job_ids = ({row[table['headers'].index('jobId')].strip('`') for row in table['rows']}
-               if table else set())
-    return {'matched': bool(job_ids & set(indexed)), 'sections': sections,
-            'tasks': table, 'raw': raw}
+    goal = parse_goal(raw)
+    return {'matched': bool(goal_job_ids(goal) & set(indexed)), 'sections': goal['sections'],
+            'tasks': goal['tasks'], 'raw': raw}
+
+
+def shell_template():
+    """The session shell with the transcript viewer's `marked` and markdown blocks
+    copied in verbatim, so the page renders goal markdown through the one
+    escaping boundary the transcript viewer already has, not a second copy."""
+    viewer = transcript.DEFAULT_TEMPLATE.read_text(encoding='utf-8')
+    blocks = []
+    for block_id in MARKDOWN_BLOCKS:
+        found = re.search(rf'<script id="{block_id}"[^>]*>.*?</script>', viewer, re.S)
+        if not found:
+            raise ValueError(f'transcript viewer has no {block_id} script block')
+        blocks.append(found.group(0))
+    template = TEMPLATE.read_text(encoding='utf-8')
+    if template.count(MARKDOWN_MARKER) != 1:
+        raise ValueError('session shell has no markdown slot')
+    return template.replace(MARKDOWN_MARKER, '\n'.join(blocks))
 
 
 def roles_used(raw):
@@ -336,11 +338,13 @@ class Session:
         url = lambda path: path + '?token=' + quote(token, safe='')
         for row in jobs:
             row['url'] = url('/transcript/' + quote(row['job_id'], safe=''))
-        return {'jobs': jobs, 'facts': facts, 'goal': read_goal(self.repo / '.handoff' / 'goal.md', self.indexed),
+        selection = self.goal()
+        goal, source = selection[1], selection[2]
+        return {'jobs': jobs, 'facts': facts, 'goal': {**goal, 'source': source},
                 'denials': denial_rows, 'anomalies': anomalies, 'warnings': warnings,
                 'overview': {**overview, 'mapped': lane_map is not None,
                              'image': url('/diagram.svg') if diagram else None},
-                'cost_url': url('/cost-receipt'), 'prompt': self.diagram_prompt()}
+                'cost_url': url('/cost-receipt'), 'prompt': self.diagram_prompt(selection)}
 
     def diagram_target(self):
         # One name, used to look for the diagram and to ask for it. The old
@@ -351,10 +355,35 @@ class Session:
                             f'session-timeline-{run_stamp(self.receipt_path)}.svg',
                             date=run_date(self.receipt_path))
 
-    def diagram_prompt(self):
-        return (f'Use baoyu-diagram to read the receipt at {self.receipt_path} and the matching goal, '
-                f'if any, at {self.repo / ".handoff/goal.md"}. Produce a hand-authored narrative session '
-                f'timeline at {self.diagram_target()}. '
+    def goal(self):
+        """`(path, read_goal result, source)` for the goal this receipt is shown with.
+
+        The one selection, used by the payload and the diagram prompt so they
+        cannot name different files: the snapshot saved beside the receipt wins
+        when it names an indexed job, else the working-tree goal under the same
+        rule. With neither matching, the working-tree read is returned unmatched
+        (its `raw` feeds the page's disclosure) and `path` is not a goal for this run.
+        """
+        working = self.repo / '.handoff' / 'goal.md'
+        try:
+            snapshot = session_path(self.repo, self.session_id,
+                                    f'goal-{run_stamp(self.receipt_path)}.md',
+                                    date=run_date(self.receipt_path))
+        except EvidencePathError:
+            snapshot = None   # a symlinked snapshot is not read through; the working tree answers
+        if snapshot is not None and snapshot.is_file():
+            found = read_goal(snapshot, self.indexed)
+            if found['matched']:
+                return snapshot, found, 'snapshot'
+        return working, read_goal(working, self.indexed), 'working tree'
+
+    def diagram_prompt(self, selection=None):
+        # payload() passes the selection it used, so the prompt and the page read one goal.
+        path, goal, _ = selection or self.goal()
+        goal_clause = (f'the matching goal at {path}' if goal['matched']
+                       else 'no goal file matches this receipt, so read none')
+        return (f'Use baoyu-diagram to read the receipt at {self.receipt_path} and {goal_clause}. '
+                f'Produce a hand-authored narrative session timeline at {self.diagram_target()}. '
                 'Band the run into its five phases. Give every identity its own sub-timeline, forked '
                 'from the driver lane at the point the driver submitted its job and joining back where '
                 'the driver read the result. Use a light theme and a minimum font size of 12px. Render '
@@ -450,7 +479,7 @@ def make_handler(session, token):
             path = unquote(request.path)
             try:
                 if path == '/':
-                    body = inject(TEMPLATE.read_text(encoding='utf-8'), session.payload(token)).encode()
+                    body = inject(shell_template(), session.payload(token)).encode()
                     self.respond(200, body, 'text/html; charset=utf-8', 'shell')
                 elif path == '/diagram.svg' and session.diagram():
                     self.respond(200, session.diagram().read_bytes(), 'image/svg+xml', 'svg')

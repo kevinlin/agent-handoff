@@ -1,5 +1,14 @@
 # Changelog
 
+## v4.1.0 (2026-12-02)
+
+### Each run keeps its goal file, and the session page shows it
+
+- feat: when the receipt is saved, the run's `.handoff/goal.md` is saved beside it as `goal-<stamp>.md`, with the receipt's own stamp. The next run rewrites `goal.md`, so until now an older receipt lost its plan, review record and notes when another run started. The copy is saved only when the goal file names a job the receipt lists. It looks in the Tasks `jobId` column, the Spec Review rounds and the Arbitration rulings. A tryout, which writes no goal file, gets no copy. A job mentioned only in a reason or a note does not count. `--no-save` saves neither file.
+- feat: the session page (`/agent-handoff visualise`) has a Goal tab, second after Overview. It shows the goal file saved with the receipt, or the working tree's `goal.md` when it names the receipt's jobs. Every section renders as markdown, in file order. Each jobId in the task table opens that job's transcript. Session facts now shows only the receipt.
+- note: the Goal tab uses the transcript page's markdown renderer and its escaping rules. Raw HTML in a goal file shows as text, and links outside `http`, `https` and `mailto` show as text.
+- note: receipts saved before 4.1.0 have no goal copy. Their goal file is no longer recoverable once the working tree has moved on.
+
 ## v4.0.5 (2026-11-28)
 
 ### Cursor jobs run with Max Mode off

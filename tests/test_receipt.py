@@ -596,6 +596,172 @@ class MakeReceiptTests(unittest.TestCase):
         self.assertIn("[Handoff session receipt]", made.stdout)
         self.assertFalse((repo / ".handoff" / "sessions").exists())
 
+    # --- The run's goal is kept beside its receipt -------------------------------
+
+    GOAL_TEMPLATE = (
+        "# Handoff Goal\n\n## Goal\nShip it.\n\n## Spec Review\n{spec}\n\n## Tasks\n"
+        "| id | task | jobId |\n| --- | --- | --- |\n| T1 | build | {task} |\n\n"
+        "## Arbitration\n{arbitration}\n\n## Notes\n{notes}\n")
+
+    def goal(self, task="job-a", spec="status: not run", arbitration="none", notes="n/a") -> bytes:
+        return self.GOAL_TEMPLATE.format(
+            task=task, spec=spec, arbitration=arbitration, notes=notes).encode("utf-8")
+
+    def save_with_goal(self, repo: Path, goal: bytes | None, *extra, ended: datetime | None = None):
+        """One saved receipt for `job-a` (a run's own job) with `goal` as goal.md.
+
+        `ended` pins the stamp, so two calls with the same `ended` are a retry
+        of the same run. Returns (process, session folder, stamp text).
+        """
+        ended = ended or datetime.now(timezone.utc).replace(microsecond=0)
+        started = ended - timedelta(minutes=5)
+        if not (repo / ".handoff" / "jobs" / "job-a").exists():
+            self.write_job(repo, "job-a", started + timedelta(minutes=1), started + timedelta(minutes=2))
+        if goal is not None:
+            (repo / ".handoff").mkdir(exist_ok=True)
+            (repo / ".handoff" / "goal.md").write_bytes(goal)
+        made = self.run_make(
+            "--repo", str(repo), *RECEIPT_ARGS, "--codex-jobs", "1",
+            "--started-at", stamp(started), "--ended-at", stamp(ended), *extra)
+        folder = repo / ".handoff" / "sessions" / f"{ended:%Y%m%d}_abc123"
+        return made, folder, ended.strftime("%Y%m%dT%H%M%SZ")
+
+    def test_the_goal_is_saved_beside_the_receipt_byte_for_byte(self):
+        repo = self.temp_repo()
+        # Bytes a text round trip would change: CRLF, a non-ASCII character, an invalid
+        # UTF-8 byte and no trailing newline. The copy is of the file, not of a decoding.
+        goal = self.goal(notes="caf\u00e9").replace(b"\n", b"\r\n") + b"\xff tail"
+        made, folder, run = self.save_with_goal(repo, goal)
+        self.assertEqual(0, made.returncode, made.stderr)
+        self.assertEqual(goal, (folder / f"goal-{run}.md").read_bytes())
+        self.assertIn(f"goal: {(folder / f'goal-{run}.md').resolve()}", made.stderr)
+        self.assertIn(f"saved: {(folder / f'receipt-{run}.md').resolve()}", made.stderr)
+        # `goal:` is not `saved:`, which the migration greps transcripts for; and the
+        # atomic publish leaves no temp file behind.
+        self.assertNotIn("saved: " + str(folder / f"goal-{run}.md"), made.stderr)
+        self.assertEqual([f"goal-{run}.md", f"receipt-{run}.md"], sorted(p.name for p in folder.iterdir()))
+
+    def test_a_goal_that_names_no_indexed_job_is_not_saved(self):
+        # The tryout case: a run that wrote no goal of its own leaves the previous run's goal.md.
+        repo = self.temp_repo()
+        made, folder, run = self.save_with_goal(repo, self.goal(task="job-someone-elses"))
+        self.assertEqual(0, made.returncode, made.stderr)
+        self.assertIn("goal: not saved (goal.md records no jobId this receipt indexes)", made.stderr)
+        self.assertEqual([f"receipt-{run}.md"], sorted(p.name for p in folder.iterdir()))
+        self.assertIn(f"saved: {(folder / f'receipt-{run}.md').resolve()}", made.stderr)
+
+    def test_no_goal_file_means_no_snapshot_and_the_receipt_still_saves(self):
+        repo = self.temp_repo()
+        made, folder, run = self.save_with_goal(repo, None)
+        self.assertEqual(0, made.returncode, made.stderr)
+        self.assertIn(f"goal: not saved (no goal file at {repo.resolve() / '.handoff' / 'goal.md'})", made.stderr)
+        self.assertEqual([f"receipt-{run}.md"], sorted(p.name for p in folder.iterdir()))
+
+    def test_no_save_writes_neither_file(self):
+        repo = self.temp_repo()
+        made, _, _ = self.save_with_goal(repo, self.goal(), "--no-save")
+        self.assertEqual(0, made.returncode, made.stderr)
+        self.assertIn("[Handoff session receipt]", made.stdout)
+        self.assertNotIn("goal:", made.stderr)
+        self.assertFalse((repo / ".handoff" / "sessions").exists())
+
+    def test_a_spec_review_round_id_alone_is_enough(self):
+        # A `planning` receipt, where only the spec review and the arbiter ran.
+        repo = self.temp_repo()
+        goal = self.goal(task="-", spec="status: consensus\nround 1: job-a \u2014 2 blocking, both accepted")
+        made, folder, run = self.save_with_goal(repo, goal)
+        self.assertEqual(0, made.returncode, made.stderr)
+        self.assertEqual(goal, (folder / f"goal-{run}.md").read_bytes())
+
+    def test_an_arbitration_rulings_job_id_alone_is_enough(self):
+        repo = self.temp_repo()
+        goal = self.goal(task="-", arbitration="spec gate \u00b7 plan \u00b7 job-a \u00b7 approve \u00b7 fine \u00b7 same-vendor")
+        made, folder, run = self.save_with_goal(repo, goal)
+        self.assertEqual(0, made.returncode, made.stderr)
+        self.assertTrue((folder / f"goal-{run}.md").is_file())
+
+    def test_a_job_mentioned_only_in_a_reason_or_in_notes_does_not_count(self):
+        cases = {
+            "review reason": dict(spec="round 1: job-other \u2014 job-a was flagged as slow"),
+            "ruling reason": dict(arbitration="spec gate \u00b7 plan \u00b7 job-other \u00b7 approve \u00b7 job-a looked fine"),
+            "notes": dict(notes="job-a is the job of this run, says a note"),
+            "round id not first": dict(spec="round 1: job-other and job-a \u2014 both"),
+            "ruling gate or task field": dict(arbitration="job-a \u00b7 job-a \u00b7 job-other \u00b7 approve \u00b7 r"),
+        }
+        for name, parts in cases.items():
+            with self.subTest(name=name):
+                repo = self.temp_repo()
+                made, folder, run = self.save_with_goal(repo, self.goal(task="job-other", **parts))
+                self.assertEqual(0, made.returncode, made.stderr)
+                self.assertIn("goal: not saved (goal.md records no jobId this receipt indexes)", made.stderr)
+                self.assertFalse((folder / f"goal-{run}.md").exists())
+
+    def test_an_annotated_job_id_cell_still_matches(self):
+        repo = self.temp_repo()
+        goal = self.goal(task="job-a (af87197, merged efa24ae)")
+        made, folder, run = self.save_with_goal(repo, goal)
+        self.assertEqual(0, made.returncode, made.stderr)
+        self.assertEqual(goal, (folder / f"goal-{run}.md").read_bytes())
+
+    def test_a_symlink_at_the_snapshot_path_is_refused_before_anything_is_printed(self):
+        repo = self.temp_repo()
+        outside = repo / "outside"
+        outside.mkdir()
+        ended = datetime.now(timezone.utc).replace(microsecond=0)
+        run = ended.strftime("%Y%m%dT%H%M%SZ")
+        folder = repo / ".handoff" / "sessions" / f"{ended:%Y%m%d}_abc123"
+        folder.mkdir(parents=True)
+        (folder / f"goal-{run}.md").symlink_to(outside / "elsewhere.md")
+        made, _, _ = self.save_with_goal(repo, self.goal(), ended=ended)
+        self.assertEqual(1, made.returncode, made.stderr)
+        self.assertEqual("", made.stdout)
+        self.assertIn(f"FAIL refusing a symlink in the evidence path: {repo.resolve() / '.handoff' / 'sessions' / folder.name / f'goal-{run}.md'}",
+                      made.stderr)
+        self.assertEqual([], list(outside.iterdir()))
+        self.assertFalse((folder / f"receipt-{run}.md").exists())
+
+    def test_a_failed_snapshot_write_saves_no_receipt_and_a_retry_writes_both(self):
+        repo = self.temp_repo()
+        ended = datetime.now(timezone.utc).replace(microsecond=0)
+        run = ended.strftime("%Y%m%dT%H%M%SZ")
+        folder = repo / ".handoff" / "sessions" / f"{ended:%Y%m%d}_abc123"
+        (folder / f"goal-{run}.md").mkdir(parents=True)   # something that is not a file stands there
+        made, _, _ = self.save_with_goal(repo, self.goal(), ended=ended)
+        self.assertEqual(1, made.returncode, made.stderr)
+        self.assertEqual("", made.stdout)
+        self.assertIn(f"FAIL cannot save the goal snapshot to {folder.resolve() / f'goal-{run}.md'}:", made.stderr)
+        self.assertNotIn("saved:", made.stderr)
+        self.assertEqual([f"goal-{run}.md"], sorted(p.name for p in folder.iterdir()))   # no receipt, no temp file
+        (folder / f"goal-{run}.md").rmdir()
+        made, _, _ = self.save_with_goal(repo, self.goal(), ended=ended)
+        self.assertEqual(0, made.returncode, made.stderr)
+        self.assertEqual([f"goal-{run}.md", f"receipt-{run}.md"], sorted(p.name for p in folder.iterdir()))
+
+    def test_a_same_stamp_retry_overwrites_both_files(self):
+        repo = self.temp_repo()
+        ended = datetime.now(timezone.utc).replace(microsecond=0)
+        made, folder, run = self.save_with_goal(repo, self.goal(notes="first"), ended=ended)
+        self.assertEqual(0, made.returncode, made.stderr)
+        receipt = folder / f"receipt-{run}.md"
+        receipt.write_text("stale\n")
+        later = self.goal(notes="second")
+        made, _, _ = self.save_with_goal(repo, later, ended=ended)
+        self.assertEqual(0, made.returncode, made.stderr)
+        self.assertEqual(later, (folder / f"goal-{run}.md").read_bytes())
+        self.assertEqual(made.stdout.rstrip("\n"), receipt.read_text().rstrip("\n"))
+
+    def test_a_regenerated_receipt_whose_goal_no_longer_matches_leaves_the_old_snapshot(self):
+        repo = self.temp_repo()
+        ended = datetime.now(timezone.utc).replace(microsecond=0)
+        first = self.goal(notes="the run's own goal")
+        made, folder, run = self.save_with_goal(repo, first, ended=ended)
+        self.assertEqual(0, made.returncode, made.stderr)
+        made, _, _ = self.save_with_goal(repo, self.goal(task="job-a-later-run"), ended=ended)
+        self.assertEqual(0, made.returncode, made.stderr)
+        self.assertIn("goal: not saved (goal.md records no jobId this receipt indexes)", made.stderr)
+        # Not deleted, not replaced: the reader ignores it unless it matches the receipt.
+        self.assertEqual(first, (folder / f"goal-{run}.md").read_bytes())
+
     def test_invalid_arguments_refuse_to_emit_a_receipt(self):
         made = self.run_make(
             "--repo", str(self.temp_repo()),
