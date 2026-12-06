@@ -5,7 +5,7 @@
 | File | Topic | Coverage |
 |---|---|---|
 | [design_agent-handoff.md](design_agent-handoff.md) | Four-phase delegation flow | 5 plans: cc-to-cc, copilot, deep-reasoner, e2e-gauntlet, review-gates |
-| [design_agent-handoff-evidence.md](design_agent-handoff-evidence.md) | Session evidence, transcripts, receipts | 4 plans: duration, cost-receipt, transcript-viewer, session-evidence-folders |
+| [design_agent-handoff-evidence.md](design_agent-handoff-evidence.md) | Session evidence, transcripts, receipts | 5 plans: duration, cost-receipt, transcript-viewer, session-evidence-folders, run-from-cursor |
 | [design_agent-identities-and-config.md](design_agent-identities-and-config.md) | Identities, configuration, setup | 1 plan: identity-set-and-artefact-rows |
 | [design_cli-backends.md](design_cli-backends.md) | The five worker CLIs: discovery, command lines, posture, resume, catalogues, smoke | 3 plans: permission-mode, cursor, antigravity |
 | [design_session-visualisation.md](design_session-visualisation.md) | Session visualisation page | 0 plans |
@@ -29,3 +29,4 @@
 | [plan_session-evidence-folders.md](plan_session-evidence-folders.md) | Session id from the environment; one `sessions/` evidence folder | design_agent-handoff-evidence | v3.11.0 | implemented |
 | [plan_skill-surface-layering.md](plan_skill-surface-layering.md) | Layered skill surface, purpose-named references, eval update | design_agent-handoff | v3.12.0 | implemented |
 | [plan_identity-set-and-artefact-rows.md](plan_identity-set-and-artefact-rows.md) | One e2e identity, an `operator`, rules for rows that are not a text diff | design_agent-identities-and-config | v4.0.0 | implemented |
+| [plan_run-from-cursor.md](plan_run-from-cursor.md) | Cursor as an emergency driver: job launch, receipt job states, Copilot answer without `phase` | design_agent-handoff-evidence | v4.1.1 | planned |
