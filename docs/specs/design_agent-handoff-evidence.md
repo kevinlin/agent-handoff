@@ -84,7 +84,7 @@ A refused round leaves nothing behind. `resume` checks the cap before it creates
 Every receipt field has a source the driver reads at wrap-up:
 
 - `claude_session`: `CLAUDE_CODE_SESSION_ID`, which Claude Code sets in every Bash tool subprocess and which `make-receipt.py` reads itself
-- job counts and per-job durations: each job's `meta` (`backend=`, `submitted_at`) plus the mtime of its `exit_code`
+- job counts and per-job durations: each job's `meta` (`backend=`, `submitted_at`) plus the mtime of its `exit_code`. A job with no `exit_code` reads the state `job_state` gives it, `running`, `failed` or `cancelled`, so a worker killed before it wrote one is never indexed as live (4.1.1)
 - `duration`: the start marker to now, wall clock, including time blocked on a human approval
 - `scope` and `config_source`: `handoff-config.py resolve`
 - `roles_used`: each job's `meta` for role, model and effort; `handoff-config.py resolve` for `verified`
@@ -193,7 +193,7 @@ Every row keeps the **source position** of the line that first produced it, and 
 | Normalized kind | codex `exec --json` | claude `stream-json` | copilot JSON | cursor `stream-json` | antigravity `stream-json` |
 | --- | --- | --- | --- | --- | --- |
 | `user` | — | — | `user.message` | `user` text blocks | — (`user_input` carries no text) |
-| `agent` | `agent_message` | `assistant` text blocks | `assistant.message` with `phase: final_answer` | `assistant` text blocks | `agent_response` steps, chunks joined |
+| `agent` | `agent_message` | `assistant` text blocks | `assistant.message` with `phase: final_answer`, or with no `phase`, text and no `toolRequests` | `assistant` text blocks | `agent_response` steps, chunks joined |
 | `reasoning` | `reasoning` | `thinking` blocks | — | — (`thinking` skipped) | — |
 | `command` | `command_execution` | `tool_use` on a shell tool | `tool.execution_start` for `bash`/`shell` | `shellToolCall` started | a `tool` step with a `CommandLine` parameter |
 | `tool` | — | any other `tool_use` | any other tool call | other `tool_call` kinds | any other `tool` step |

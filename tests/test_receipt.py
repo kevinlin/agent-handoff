@@ -239,7 +239,8 @@ class ValidateReceiptTests(unittest.TestCase):
                 self.assertEqual(
                     [],
                     validate_receipt.validate(
-                        fields(**{field: "job-a-t1=12min 04sec; job-a-t1-r2=running"})
+                        fields(**{field: "job-a-t1=12min 04sec; job-a-t1-r2=running; "
+                                     "job-b=failed; job-c=cancelled"})
                     ),
                 )
                 self.assert_one_failure(f"{field} must be", **{field: "job-a-t1"})
@@ -797,7 +798,8 @@ class MakeReceiptTests(unittest.TestCase):
 
     @staticmethod
     def write_job(repo: Path, name: str, submitted: datetime,
-                  ended: datetime | None, backend: str | None = None) -> None:
+                  ended: datetime | None, backend: str | None = None,
+                  live: bool = True) -> Path:
         job = repo / ".handoff" / "jobs" / name
         job.mkdir(parents=True)
         backend_line = f"backend={backend}\n" if backend else ""
@@ -805,6 +807,10 @@ class MakeReceiptTests(unittest.TestCase):
         if ended is not None:
             (job / "exit_code").write_text("0\n")
             os.utime(job / "exit_code", (ended.timestamp(), ended.timestamp()))
+        elif live:
+            # This test process stands in for the worker that is still running.
+            (job / "pid").write_text(f"{os.getpid()}\n")
+        return job
 
     def test_job_durations_are_measured_from_job_state(self):
         repo = self.temp_repo()
@@ -823,6 +829,24 @@ class MakeReceiptTests(unittest.TestCase):
         )
         # A job dir with no backend= line predates backend dispatch: codex.
         self.assertEqual("none", emitted["cc_job_durations"])
+
+    def test_a_job_that_ended_without_exit_code_reads_its_state(self):
+        """A worker killed before it wrote exit_code is not running.
+
+        The 2026-12-06 Cursor tryout lost four jobs to a SIGKILL, and the receipt
+        listed all four as running. It reads what `status` reports instead.
+        """
+        repo = self.temp_repo()
+        started = datetime.now(timezone.utc) - timedelta(hours=1)
+        self.write_job(repo, "job-a", started + timedelta(minutes=1), None, live=False)
+        cancelled = self.write_job(repo, "job-b", started + timedelta(minutes=2), None, live=False)
+        (cancelled / "cancelled").touch()
+        self.write_job(repo, "job-c", started + timedelta(minutes=3), None)
+
+        emitted = self.make_receipt_fields(repo, "--started-at", stamp(started),
+                                           "--codex-jobs", "3")
+        self.assertEqual("job-a=failed; job-b=cancelled; job-c=running",
+                         emitted["codex_job_durations"])
 
     def test_mixed_backend_jobs_are_partitioned_by_their_meta(self):
         repo = self.temp_repo()

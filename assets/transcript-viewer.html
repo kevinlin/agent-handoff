@@ -500,9 +500,11 @@ if(__exports != exports)module.exports = exports;return module.exports}));
           return;
         }
         // A tool-calling assistant.message carries no text; its work shows up
-        // as the tool.execution_* pair already folded above.
+        // as the tool.execution_* pair already folded above. Claude models on
+        // 1.0.121 send no phase: there the answer has text and no tool request.
         if (type === 'assistant.message') {
-          if (data.phase === 'final_answer')
+          if (data.phase === 'final_answer' || (data.phase == null && data.content &&
+              !(data.toolRequests || []).length))
             add({ kind: 'agent', pos: index, text: data.content || '',
                   final: true, raw: data });
           return;

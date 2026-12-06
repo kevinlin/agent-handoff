@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import select
 import shlex
 import shutil
 import subprocess
@@ -1073,7 +1074,30 @@ class BackendLifecycle:
 
 
 class CodexWorktreeTests(BackendLifecycle, unittest.TestCase):
-    pass
+    def test_job_leaves_the_submitting_call(self):
+        """Cursor's shell tool SIGKILLs a call's process group when a child still
+        holds one of the call's pipes 5 s after its shell exits. Under nohup a
+        tryout lost every job that way, so the job must keep neither.
+        """
+
+        write_fake(Path(self.env["HANDOFF_CODEX_BIN"]), version_shim("fixture") + "sleep 3\n")
+        read_end, write_end = os.pipe()
+        self.addCleanup(os.close, read_end)
+        # The extra pipe stands in for the host's own descriptors (Cursor uses fds 3 to 5).
+        submit = subprocess.Popen(
+            ["bash", str(SCRIPT), "submit", "--repo", str(self.repo), "--prompt-file",
+             str(self.prompt), "--backend", self.BACKEND, "--effort", self.EFFORT],
+            cwd=ROOT, env=self.env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            pass_fds=(write_end,),
+        )
+        os.close(write_end)
+        out, err = submit.communicate(timeout=30)
+        self.assertEqual(0, submit.returncode, err)
+        pid = int((self.job_dir(out.strip()) / "pid").read_text(encoding="utf-8"))
+        self.assertNotEqual(os.getpgrp(), os.getpgid(pid))
+        ready, _, _ = select.select([read_end], [], [], 2)
+        self.assertTrue(ready, "the running job still holds the caller's pipe")
+        self.assertEqual(b"", os.read(read_end, 1))
 
 
 class ClaudeWorktreeTests(BackendLifecycle, unittest.TestCase):
@@ -1505,6 +1529,33 @@ class CopilotWorktreeTests(BackendLifecycle, unittest.TestCase):
         self.assertIn("commands_run: 2", as_text.stdout)
         self.assertIn("permission_denied: 0", as_text.stdout)
         self.assertIn("CHECK_OK", as_text.stdout)
+
+    def test_result_reads_an_answer_that_carries_no_phase(self):
+        """Copilot 1.0.121 on claude-opus-5.5 emits its answer with no `phase` key.
+
+        `result` printed no agent message for a correct arbiter answer
+        (tryout 2026-12-06). A phase-less message with text and no tool request
+        is the answer. One with a tool request, or with another phase, is not.
+        """
+
+        job_id = self.submit()
+        job = self.finish(job_id)
+        events = (
+            {"type": "assistant.message", "data": {
+                "content": "Checking first.", "toolRequests": [{"toolCallId": "call_1"}]}},
+            {"type": "assistant.message", "data": {
+                "content": "**Pick A.**", "toolRequests": [], "model": "claude-opus-5.5"}},
+            {"type": "assistant.message", "data": {
+                "content": "aside", "toolRequests": [], "phase": "commentary"}},
+            {"type": "result", "sessionId": "sess-fixture", "exitCode": 0},
+        )
+        job.joinpath("log.jsonl").write_text(
+            "".join(json.dumps(event) + "\n" for event in events), encoding="utf-8"
+        )
+        payload = json.loads(
+            self.delegate("result", job_id, "--repo", str(self.repo), "--json").stdout
+        )
+        self.assertEqual("**Pick A.**", payload["agent_message"])
 
     def test_ephemeral_events_are_dropped(self):
         """82 streaming deltas in one small job; folding them in would repeat it."""

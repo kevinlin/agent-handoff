@@ -1167,9 +1167,13 @@ write_antigravity_exec_line() {
 
 launch_job() {
   local job="$1"
-  nohup bash "$job/run.sh" >/dev/null 2>&1 &
-  echo $! >"$job/pid"
-  disown || true
+  # Own session, no inherited descriptors: Cursor's shell tool SIGKILLs a call's
+  # process group when a child still holds one of the call's pipes 5 s after it
+  # ends, which nohup does not escape. macOS has no setsid binary; Popen closes
+  # every fd above 2 by default.
+  python3 -c 'import subprocess, sys
+print(subprocess.Popen(["bash", sys.argv[1]], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                       stderr=subprocess.DEVNULL, start_new_session=True).pid)' "$job/run.sh" >"$job/pid"
 }
 
 # Keep apostrophes out of Python blocks captured with $(cat ...), comments
@@ -1468,8 +1472,12 @@ try:
                 data = event.get("data") or {}
                 if etype == "assistant.message":
                     # A tool-calling turn also carries assistant.message with
-                    # empty content, so select on the phase, not on text.
-                    if data.get("phase") == "final_answer" and data.get("content"):
+                    # empty content, so select on the phase, not on text. Claude
+                    # models on 1.0.121 send no phase: there the answer is a
+                    # message with text and no tool request.
+                    phase = data.get("phase")
+                    if data.get("content") and (phase == "final_answer" or (
+                            phase is None and not data.get("toolRequests"))):
                         messages.append(data["content"])
                 elif etype == "tool.execution_start":
                     copilot_tools[data.get("toolCallId")] = data.get("toolName") or ""

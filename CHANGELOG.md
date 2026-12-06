@@ -1,5 +1,15 @@
 # Changelog
 
+## v4.1.1 (2026-12-06)
+
+### Jobs survive a Cursor-driven run
+
+- fix: with Cursor's agent as the driver, every delegated job died about 5 seconds after the shell call that submitted it. The job wrote no `exit_code`, and `status` reported `FAILED`. Five seconds after a call's shell exits, Cursor's shell tool kills the call's whole process group if a child still holds one of the call's pipes. `nohup … & disown` escapes neither the group nor the pipes. `submit` and `resume` now start each job in its own session and keep none of the caller's descriptors open. In Cursor, the submit call now also returns at once, without waiting out those 5 seconds.
+- fix: the receipt no longer lists a job that ended without `exit_code` as `running`. Its `*_job_durations` entry now reads `failed` when the worker died, or `cancelled`, the same state `status` reports. `validate-receipt.py` and the schema accept both words. Receipt schema stays `8`, and every stored receipt still validates.
+- fix: Copilot's `result` and the transcript viewer showed no agent message when the model sent its answer without a `phase`. `claude-opus-5.5` does that on Copilot CLI 1.0.121. The answer is now also a message with no `phase`, with text and with no tool request. A message whose `phase` is anything other than `final_answer` is still skipped.
+- docs: the receipt reference says to pass `--claude-session none` when Claude Code is not the driver.
+- note: running from Cursor is an emergency path for when Claude Code is unavailable, not a supported driver. This release fixes what blocked one Cursor-driven tryout. `docs/specs/plan_run-from-cursor.md` has the evidence.
+
 ## v4.1.0 (2026-12-02)
 
 ### Each run keeps its goal file, and the session page shows it

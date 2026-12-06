@@ -46,7 +46,7 @@ ROLES = {
 }
 # Only make-receipt.py writes these, so the shape is exact: "74min 05sec".
 _DURATION = r"\d+min [0-5]\dsec"
-_JOB_ENTRY = rf"[^=;]+=(?:{_DURATION}|running)"
+_JOB_ENTRY = rf"[^=;]+=(?:{_DURATION}|running|failed|cancelled)"
 DURATION = re.compile(_DURATION)
 JOB_DURATIONS = re.compile(rf"none|{_JOB_ENTRY}(?:; {_JOB_ENTRY})*")
 

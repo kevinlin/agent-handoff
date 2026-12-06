@@ -345,6 +345,18 @@ test('copilot final_answer is the one agent row', () => {
   assert.match(agents[0].text, /^Suite passed/);
 });
 
+// Copilot 1.0.121 on claude-opus-5.5 sends its answer with no phase key.
+test('a copilot answer with no phase is the one agent row', () => {
+  const log = [
+    { type: 'assistant.message', data: { content: 'Checking first.', toolRequests: [{ toolCallId: 'call_1' }] } },
+    { type: 'assistant.message', data: { content: '**Pick A.**', toolRequests: [] } },
+    { type: 'assistant.message', data: { content: 'aside', toolRequests: [], phase: 'commentary' } },
+  ].map(event => JSON.stringify(event)).join('\n') + '\n';
+  const agents = normalize(log, 'copilot').rows.filter(r => r.kind === 'agent');
+  assert.deepEqual(agents.map(r => r.text), ['**Pick A.**']);
+  assert.equal(agents[0].final, true);
+});
+
 test('a failed copilot write is an error row, never a file change', () => {
   const { rows } = normalize(fixture('copilot-basic.jsonl'), 'copilot');
   const create = rows.find(r => r.tool_call_id === 'call_B');

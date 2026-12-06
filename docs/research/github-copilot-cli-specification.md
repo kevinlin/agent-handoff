@@ -230,6 +230,11 @@ The final answer carries text and `phase: "final_answer"`:
 So the agent's answer is `data.content` where `data.phase == "final_answer"`. Selecting on
 non-empty content alone would also pick up intermediate turns.
 
+**[probed 2026-12-06, CLI 1.0.121, `claude-opus-5.5`]** One job's only `assistant.message`
+held the answer with no `phase` key: `toolRequests: []`, content `**Pick A, the per-project
+dotfile.**`. Since 4.1.1, a message with no `phase`, with text and with no `toolRequests` is
+also the answer. Which other models omit `phase` was not probed.
+
 ### 4.3 Tool calls, results, and denials
 
 **[probed]** Start:
@@ -806,7 +811,7 @@ with it.
 | Working directory | `-C` fresh, shell cwd on resume | same shape as codex |
 | Effort as a routing field | `--effort` | direct, but model-validated |
 | Read-only job | `--mode plan`, without `--allow-all-tools` | direct, writes denied and reads allowed |
-| Final agent message | `assistant.message` where `phase == "final_answer"` | direct |
+| Final agent message | `assistant.message` where `phase == "final_answer"`, or with no `phase`, text and no `toolRequests` (4.1.1) | direct |
 | Commands run | `tool.execution_start.data.arguments.command` | direct |
 | Denial count and names | `tool.execution_complete` where `error.code == "denied"` | better than the claude branch |
 | Token counters | `tokenDetails` plus `modelMetrics.*.usage.reasoningTokens` | key names already match, and both are per invocation so they sum |

@@ -191,7 +191,7 @@ No wording in a prompt can move a job onto a different vendor or meter: routing 
 
 ### The launch
 
-`submit` creates the job directory, copies the prompt in once (never rewritten — it is the record of what was asked), writes `run.sh` (the command actually executed, flags included), then `nohup`s the worker detached with `stdin </dev/null` so a long prompt cannot leave it waiting on a terminal that is not there. The returned jobId goes into the row with `status=delegated`; `status` is the deduplication key across ticks and sessions, and a stale row causes duplicate delegation. Independent rows submit in parallel.
+`submit` creates the job directory, copies the prompt in once (never rewritten — it is the record of what was asked), writes `run.sh` (the command actually executed, flags included), then starts the worker detached with `stdin </dev/null` so a long prompt cannot leave it waiting on a terminal that is not there. The worker runs in its own session and keeps none of the caller's descriptors above 2: Cursor's shell tool SIGKILLs a call's process group when a child still holds one of the call's pipes 5 s after the call ends, and `nohup` does not escape that (4.1.1). The returned jobId goes into the row with `status=delegated`; `status` is the deduplication key across ticks and sessions, and a stale row causes duplicate delegation. Independent rows submit in parallel.
 
 One backend needed a fix here: Copilot emits `sessionId` only on its terminal event, so a job that died mid-run would have no id to resume from. `--session-id` sets the UUID for a new session, so Handoff generates one at submit and persists it before launch. A crashed copilot job then has the resume parity the other two backends get for free.
 

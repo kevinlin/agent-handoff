@@ -64,8 +64,8 @@
     },
     "codex_job_durations": {
       "type": "string",
-      "pattern": "^(none|[^=;]+=(\\d+min [0-5]\\dsec|running)(; [^=;]+=(\\d+min [0-5]\\dsec|running))*)$",
-      "description": "'none', or per-job wall clock for the codex-backed jobs as 'jobId=74min 05sec' entries joined by '; ', oldest first. Measured from each job's meta submitted_at to the mtime of its exit_code; a job still running reads 'running'. Jobs submitted before the session start belong to an earlier run and are left out."
+      "pattern": "^(none|[^=;]+=(\\d+min [0-5]\\dsec|running|failed|cancelled)(; [^=;]+=(\\d+min [0-5]\\dsec|running|failed|cancelled))*)$",
+      "description": "'none', or per-job wall clock for the codex-backed jobs as 'jobId=74min 05sec' entries joined by '; ', oldest first. Measured from each job's meta submitted_at to the mtime of its exit_code; a job with no exit_code reads its state: 'running', 'failed' (the worker died without writing one) or 'cancelled'. Jobs submitted before the session start belong to an earlier run and are left out."
     },
     "cc_jobs": {
       "type": "integer",
@@ -74,7 +74,7 @@
     },
     "cc_job_durations": {
       "type": "string",
-      "pattern": "^(none|[^=;]+=(\\d+min [0-5]\\dsec|running)(; [^=;]+=(\\d+min [0-5]\\dsec|running))*)$",
+      "pattern": "^(none|[^=;]+=(\\d+min [0-5]\\dsec|running|failed|cancelled)(; [^=;]+=(\\d+min [0-5]\\dsec|running|failed|cancelled))*)$",
       "description": "'none', or per-job wall clock for the claude-backed jobs, same grammar and same measurement as codex_job_durations."
     },
     "copilot_jobs": {
@@ -84,7 +84,7 @@
     },
     "copilot_job_durations": {
       "type": "string",
-      "pattern": "^(none|[^=;]+=(\\d+min [0-5]\\dsec|running)(; [^=;]+=(\\d+min [0-5]\\dsec|running))*)$",
+      "pattern": "^(none|[^=;]+=(\\d+min [0-5]\\dsec|running|failed|cancelled)(; [^=;]+=(\\d+min [0-5]\\dsec|running|failed|cancelled))*)$",
       "description": "'none', or per-job wall clock for the copilot-backed jobs, same grammar and same measurement as codex_job_durations."
     },
     "cursor_jobs": {
@@ -94,7 +94,7 @@
     },
     "cursor_job_durations": {
       "type": "string",
-      "pattern": "^(none|[^=;]+=(\\d+min [0-5]\\dsec|running)(; [^=;]+=(\\d+min [0-5]\\dsec|running))*)$",
+      "pattern": "^(none|[^=;]+=(\\d+min [0-5]\\dsec|running|failed|cancelled)(; [^=;]+=(\\d+min [0-5]\\dsec|running|failed|cancelled))*)$",
       "description": "'none', or per-job wall clock for the cursor-backed jobs, same grammar and same measurement as codex_job_durations."
     },
     "antigravity_jobs": {
@@ -104,7 +104,7 @@
     },
     "antigravity_job_durations": {
       "type": "string",
-      "pattern": "^(none|[^=;]+=(\\d+min [0-5]\\dsec|running)(; [^=;]+=(\\d+min [0-5]\\dsec|running))*)$",
+      "pattern": "^(none|[^=;]+=(\\d+min [0-5]\\dsec|running|failed|cancelled)(; [^=;]+=(\\d+min [0-5]\\dsec|running|failed|cancelled))*)$",
       "description": "'none', or per-job wall clock for the antigravity-backed jobs, same grammar and same measurement as codex_job_durations."
     },
     "scope": {

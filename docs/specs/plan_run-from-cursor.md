@@ -2,7 +2,7 @@
 
 ## Status
 
-Planned 2026-12-06. Source: [tryout-issues-2026-12-06.md](../research/tryout-issues-2026-12-06.md), one `/agent-handoff tryout` driven from the Cursor IDE agent. Running from Cursor is an emergency path, for when Claude Code is unavailable or out of quota. It is not a supported driver. This plan fixes what blocked that run and nothing else.
+Planned and implemented 2026-12-06. Source: [tryout-issues-2026-12-06.md](../research/tryout-issues-2026-12-06.md), one `/agent-handoff tryout` driven from the Cursor IDE agent. Running from Cursor is an emergency path, for when Claude Code is unavailable or out of quota. It is not a supported driver. This plan fixes what blocked that run and nothing else.
 
 ## Root causes, confirmed
 
@@ -13,8 +13,8 @@ Cursor 3.30.14, `extensions/cursor-agent-exec/dist/main.js`, the agent's shell t
 - Each call runs `zsh -c …` spawned with `detached: true`, so the call has its own process group. Its stdio is pipes on fds 1 to 5.
 - On zsh's `exit` it starts a timer, `closeTimeout ?? 5e3`. If the pipes have not closed by then, it logs `Close event did not fire within 5000ms after exit. This may indicate a background process is holding file descriptors open.` and runs `process.kill(-pid, "SIGKILL")` on the whole group. The exception is `keepBackgroundJobs`, which the agent did not use here.
 - `launch_job` (`delegate-job.sh:1168`) runs `nohup bash run.sh >/dev/null 2>&1 & disown`. That redirects fds 1 and 2 only. `run.sh` and the worker keep fds 3 to 5, and they stay in the call's process group. So the group is SIGKILLed. SIGKILL is why `run.sh` never wrote `exit_code`.
-- Matches the tryout: the call printed `09:41:57Z`, the killed Copilot job's own process log runs to `09:42:00.766Z` and stops with no shutdown line, and the Cursor job's `log.jsonl` last changed at 09:42:00. The second batch survived because it ran as a background terminal (`block_until_ms: 0`) that stayed open until every job ended.
-- Reproduced locally: a Node harness that copies these spawn options and the timer killed a real `submit` (fake codex, 15 s) 5.5 s after the call, leaving `FAILED`, no `exit_code`, pid dead. With the fix below, the pipes closed at 0.1 s, the job ran in its own process group and ended `DONE`, exit 0.
+- Matches the tryout. The call printed `09:41:57Z`. The killed Copilot job's own process log runs to `09:42:00.766Z` and stops with no shutdown line, and the Cursor job's `log.jsonl` last changed at 09:42:00. The second batch survived because it ran as a background terminal (`block_until_ms: 0`) that stayed open until every job ended.
+- Reproduced locally with a Node harness that copies these spawn options and the timer. It killed a real `submit` (fake codex, 15 s) 5.5 s after the call and left `FAILED`, no `exit_code`, pid dead. With the fix below, the pipes closed at 0.1 s, the job ran in its own process group and ended `DONE`, exit 0.
 - The test suite missed it because Python's `subprocess.run` closes every fd above 2 in the child, so no test handed `submit` an inherited pipe.
 
 ### 2. The receipt reads dead jobs as `running`

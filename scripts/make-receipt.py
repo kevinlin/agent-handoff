@@ -76,7 +76,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 from handoff_runtime import (  # noqa: E402
-    SESSION_ENV, EvidencePathError, goal_job_ids, legacy_layout_note, parse_goal,
+    SESSION_ENV, EvidencePathError, goal_job_ids, job_state, legacy_layout_note, parse_goal,
     receipt_job_ids, session_path)
 
 
@@ -124,10 +124,12 @@ def job_durations(repo: str, started: datetime, ended: datetime) -> dict[str, st
         if not started <= submitted <= ended:
             continue
         exit_code = meta.with_name("exit_code")
+        # No exit_code alone is not running: a killed worker never writes one,
+        # so read the state `status` reports (running, failed or cancelled).
         value = (
             format_duration(exit_code.stat().st_mtime - submitted.timestamp())
             if exit_code.is_file()
-            else "running"
+            else job_state(meta.parent).lower()
         )
         backend = re.search(r"^backend=(.+)$", text, re.M)
         named = backend.group(1).strip() if backend else ""
