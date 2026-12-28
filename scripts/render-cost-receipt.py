@@ -478,7 +478,10 @@ def codex_driver_row(session_id: str, interval) -> dict:
     `payload.usage` on a `token_usage_record` is that model call's own count, so
     the row sums the calls inside the interval. `thread_token_usage` and
     `turn_token_usage` in the same payload are cumulative and are never read.
-    A row may carry its own `note`, which replaces DRIVER_NOTE[state].
+    A line that is not JSON, and a record whose timestamp, usage or model has
+    the wrong type, are unreadable: skipped and counted, so a damaged rollout
+    still renders. A record with no model is valid. A row may carry its own
+    `note`, which replaces DRIVER_NOTE[state].
     """
     blank = {"state": "unavailable", "usage": _blank_usage(),
              "models": [], "cost_usd": None, "note": DRIVER_NOTE["unavailable"]}
@@ -498,8 +501,13 @@ def codex_driver_row(session_id: str, interval) -> dict:
     counted = 0
     unreadable = 0
     # A last line with no newline is a write in progress, not a damaged line.
+    # A compressed rollout is complete once `zstd` has decoded it, so its last
+    # line is read whether or not the decompressed text ends in a newline.
     lines = text.split("\n")
-    complete = lines[:-1] if not text.endswith("\n") else lines
+    if text.endswith("\n") or path.suffix == ".zst":
+        complete = lines
+    else:
+        complete = lines[:-1]
     for line in complete:
         if not line.strip():
             continue
@@ -512,20 +520,37 @@ def codex_driver_row(session_id: str, interval) -> dict:
             continue
         payload = event.get("payload")
         raw = payload.get("usage") if isinstance(payload, dict) else None
-        if not isinstance(raw, dict):
+        model = payload.get("model") if isinstance(payload, dict) else None
+        # A record whose usage is not an object, whose model is present but not
+        # a string, or whose timestamp is not an offset-aware string is damage:
+        # it is skipped and counted, never read as a valid zero.
+        if not isinstance(raw, dict) or (model is not None and not isinstance(model, str)):
+            unreadable += 1
             continue
-        if interval is not None:
-            stamp = _parse_ts(event.get("timestamp", ""))
-            if stamp is None or not (interval[0] <= stamp <= interval[1]):
-                continue
+        stamp = _parse_ts(event.get("timestamp"))
+        if stamp is None or stamp.tzinfo is None:
+            unreadable += 1
+            continue
+        # A counter that is present but not a number is damage too; an absent
+        # one stays unknown, as everywhere else.
+        if any(field in raw and (isinstance(raw[field], bool)
+                                 or not isinstance(raw[field], (int, float)))
+               for field in USAGE_FIELDS["codex"].values()):
+            unreadable += 1
+            continue
+        if interval is not None and not (interval[0] <= stamp <= interval[1]):
+            continue
         counted += 1
         for counter, field in USAGE_FIELDS["codex"].items():
             _add(usage, counter, raw.get(field))
-        if payload.get("model"):
-            models.add(payload["model"])
+        if model:
+            models.add(model)
 
     if not counted:
-        return {**blank, "note": "transcript has no usage record in this run's interval"}
+        note = "transcript has no usage record in this run's interval"
+        if unreadable:
+            note += f"; {unreadable} unreadable line(s) skipped"
+        return {**blank, "note": note}
     state = "measured" if interval else "unscoped"
     note = DRIVER_NOTE[state]
     if unreadable:

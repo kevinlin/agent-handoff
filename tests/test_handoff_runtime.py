@@ -175,6 +175,40 @@ class JobStateTests(unittest.TestCase):
                 with patch("handoff_runtime.os.kill", side_effect=die):
                     self.assertEqual(expected, job_state(self.job))
 
+    def test_an_exit_code_that_appears_with_no_pid_file_is_read(self):
+        # The same race with no pid file at all: the first read saw nothing and
+        # the worker finished before the second. The shell twin reads exit_code
+        # again here too, so this must not answer FAILED by default.
+        for code, expected in (("0", "DONE"), ("1", "FAILED")):
+            with self.subTest(code=code):
+                (self.job / "exit_code").unlink(missing_ok=True)
+                (self.job / "pid").unlink(missing_ok=True)
+                (self.job / "exit_code").write_text(code + "\n")
+                real_is_file = Path.is_file
+                seen = []
+
+                def hidden_once(path):
+                    # The worker writes exit_code after the first read, so the
+                    # first look at it misses and every later look finds it.
+                    if path.name == "exit_code":
+                        seen.append(path)
+                        if len(seen) == 1:
+                            return False
+                    return real_is_file(path)
+
+                with patch.object(Path, "is_file", autospec=True, side_effect=hidden_once):
+                    self.assertEqual(expected, job_state(self.job))
+                self.assertGreaterEqual(len(seen), 2, "exit_code was read only once")
+
+    def test_a_pid_that_is_not_ascii_digits_is_dead(self):
+        # `²`.isdigit() is True and int("²") raises, so the digit test alone is
+        # not enough: a non-ASCII digit must read as dead, never as a traceback.
+        for raw in ("²", "٣", "½", "1 2", "0x10", "١٢٣"):
+            with self.subTest(raw=raw):
+                (self.job / "pid").write_text(raw + "\n")
+                (self.job / "exit_code").unlink(missing_ok=True)
+                self.assertEqual("FAILED", job_state(self.job))
+
 
 class ReceiptSessionTests(unittest.TestCase):
     """Which session a stored receipt names: one field, never both."""
@@ -196,6 +230,13 @@ class ReceiptSessionTests(unittest.TestCase):
             receipt_session({"claude_session": "sid-1", "codex_session": "thread-1"})
         self.assertIn("sid-1", str(caught.exception))
         self.assertIn("thread-1", str(caught.exception))
+
+    def test_a_codex_session_of_none_is_refused(self):
+        # The validator already refuses it, and the readers must agree: `none`
+        # would name a folder that a run with no Codex session must not open.
+        with self.assertRaises(ValueError) as caught:
+            receipt_session({"claude_session": "none", "codex_session": "none"})
+        self.assertIn("codex_session", str(caught.exception))
 
 
 class CurrentSessionTests(unittest.TestCase):

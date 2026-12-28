@@ -191,5 +191,21 @@
       "description": "Always 8 for this contract; a receipt without antigravity_jobs and antigravity_job_durations is a v7 receipt, written before an antigravity-backed identity could be delegated as a real job. A receipt without cursor_jobs and cursor_job_durations is a v6 receipt, written before a cursor-backed identity could be delegated as a real job."
     }
   },
+  "allOf": [
+    {
+      "if": {
+        "required": [
+          "codex_session"
+        ]
+      },
+      "then": {
+        "properties": {
+          "claude_session": {
+            "const": "none"
+          }
+        }
+      }
+    }
+  ],
   "additionalProperties": false
 }

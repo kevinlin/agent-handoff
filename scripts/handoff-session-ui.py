@@ -319,6 +319,10 @@ class Session:
         facts = {key: fields.get(key, 'not recorded') for key in
                  ('phase', 'duration', 'checks', 'anomalies', 'scope', 'config_source', 'receipt_schema_version')}
         facts['roles_used'] = roles_used(fields.get('roles_used'))
+        # A Codex-driven run's receipt names its thread, and the page must show
+        # it. A receipt without the field keeps exactly the facts it had before.
+        if fields.get('codex_session'):
+            facts['codex_session'] = fields['codex_session']
         denial_rows, anomalies, warnings = [], [], []
         for row in jobs:
             job = self.job_dir(row['job_id'])

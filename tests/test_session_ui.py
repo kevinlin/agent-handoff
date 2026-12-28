@@ -720,6 +720,22 @@ class SessionTests(unittest.TestCase):
                 {'tool': 'WriteToFile', 'action': 'write_file'},
                 {'tool': 'RunCommand', 'action': 'command'}]}], payload['denials'])
 
+    def test_a_codex_receipt_names_its_session_in_the_page_facts(self):
+        # CDX-13: the page's payload must carry the Codex session, and no other.
+        session = ui.Session(self.repo, str(self.codex_receipt()))
+        with patch.object(ui.transcript, '_is_ignored', return_value=True):
+            payload = session.payload('fixture-token')
+        self.assertEqual('thread-1', payload['facts'].get('codex_session'))
+
+    def test_a_receipt_without_a_codex_session_shows_the_same_facts_as_before(self):
+        # Compatibility: a stored 4.1.1 receipt must not grow a fact.
+        payload = self.payload()
+        self.assertNotIn('codex_session', payload['facts'])
+        self.assertEqual(
+            ['anomalies', 'checks', 'config_source', 'duration', 'phase',
+             'receipt_schema_version', 'roles_used', 'scope'],
+            sorted(payload['facts']))
+
     def test_malformed_roles_and_derived_anomalies(self):
         for raw in (None, 'oops', '{}', 'null'):
             self.assertEqual(ui.roles_used(raw), 'not recorded')

@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -168,6 +169,51 @@ class ValidateReceiptTests(unittest.TestCase):
                 by_validator = validate_receipt.validate(
                     fields(claude_session="none", codex_session=candidate)) == []
                 self.assertEqual(by_schema, by_validator)
+
+    def test_the_schema_itself_requires_claude_session_none_beside_codex_session(self):
+        """The rule is in the schema, not only in a description.
+
+        A receipt naming a Claude id and a Codex thread must fail the schema as
+        well as the validator, so a third-party validator reaches the same
+        answer. Read and applied with the standard library: no JSON-Schema
+        dependency. `if`/`then` here is the one conditional the contract uses,
+        so the check is an explicit reading of that rule, not a general engine.
+        """
+        schema = json.loads((ROOT / "assets" / "receipt-schema.json").read_text(encoding="utf-8"))
+        conditional = next(
+            (rule for rule in schema.get("allOf", [])
+             if isinstance(rule, dict) and "if" in rule and "then" in rule
+             and "codex_session" in json.dumps(rule["if"])),
+            None)
+        self.assertIsNotNone(conditional, "the schema has no codex_session rule")
+        # The condition fires when the field is present, which is what `required` says.
+        self.assertIn("codex_session", conditional["if"].get("required", []))
+        self.assertEqual({"claude_session": {"const": "none"}}, conditional["then"].get("properties"))
+
+        def schema_accepts(instance: dict) -> bool:
+            # `if` is `required`: a missing field never fires it. `then` is the
+            # one `const`, so the whole rule is this line.
+            if any(name not in instance for name in conditional["if"]["required"]):
+                return True
+            return instance["claude_session"] == conditional["then"]["properties"]["claude_session"]["const"]
+
+        for candidate in ("none", "sid-1", "abc123"):
+            with self.subTest(claude_session=candidate):
+                instance = {"claude_session": candidate, "codex_session": "thread-1"}
+                by_schema = schema_accepts(instance)
+                by_validator = validate_receipt.validate(
+                    fields(claude_session=candidate, codex_session="thread-1")) == []
+                self.assertEqual(by_schema, by_validator)
+        # A receipt with no codex_session is unaffected by the rule.
+        self.assertTrue(schema_accepts({"claude_session": "sid-1"}))
+
+    def test_a_receipt_naming_two_sessions_fails_the_schema_and_the_validator(self):
+        for candidate in ("sid-1", "7ee39fd0-93b5-4118-827b-6b6e3ca081ba"):
+            with self.subTest(claude_session=candidate):
+                failures = validate_receipt.validate(
+                    fields(claude_session=candidate, codex_session="thread-1"))
+                self.assertEqual(1, len(failures), failures)
+                self.assertIn("claude_session: none", failures[0])
 
     def test_the_schema_pattern_accepts_exactly_what_the_validator_accepts(self):
         schema = json.loads((ROOT / "assets" / "receipt-schema.json").read_text(encoding="utf-8"))
@@ -895,6 +941,42 @@ class MakeReceiptTests(unittest.TestCase):
                                            "--codex-jobs", "3")
         self.assertEqual("job-a=failed; job-b=cancelled; job-c=running",
                          emitted["codex_job_durations"])
+
+    def test_a_job_that_finishes_during_the_probe_gets_its_measured_duration(self):
+        """A finished job must not become an entry the validator refuses.
+
+        `job_state` now reads exit_code again after a dead pid, so it can answer
+        DONE for a job that had none when the durations were first measured. The
+        entry then has to be a measured duration, never `job-a=done`.
+        """
+        repo = self.temp_repo()
+        # Truncated, as stamp() writes it: a submitted_at with no microseconds
+        # must not sort before the window's own start.
+        started = (datetime.now(timezone.utc).replace(microsecond=0) - timedelta(hours=1))
+        ended = started + timedelta(minutes=2, seconds=5)
+        job = self.write_job(repo, "job-a", started + timedelta(minutes=1), None, live=False)
+        (job / "exit_code").write_text("0\n")
+        os.utime(job / "exit_code", (ended.timestamp(), ended.timestamp()))
+
+        real_is_file = Path.is_file
+        seen = []
+
+        def hidden_once(path):
+            # The first look at exit_code misses; the worker writes it before
+            # the next look, which is the one job_state makes after the dead pid.
+            # Compared by name: job_durations globs a resolved repo path.
+            if path.name == "exit_code":
+                seen.append(path)
+                if len(seen) == 1:
+                    return False
+            return real_is_file(path)
+
+        with unittest.mock.patch.object(Path, "is_file", autospec=True,
+                                        side_effect=hidden_once):
+            durations = make_receipt.job_durations(repo, started, started + timedelta(hours=1))
+        self.assertGreaterEqual(len(seen), 2, "exit_code was read only once")
+        # Submitted one minute in, finished 65 seconds later.
+        self.assertEqual("job-a=1min 05sec", durations["codex"])
 
     def test_mixed_backend_jobs_are_partitioned_by_their_meta(self):
         repo = self.temp_repo()
