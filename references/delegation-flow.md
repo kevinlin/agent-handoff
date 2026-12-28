@@ -52,7 +52,7 @@ A fresh run:
   - At the cap with a blocking finding still declined, escalate (`references/arbitration.md`).
   - A review job that fails, stalls, or returns neither findings nor a one-line "sound" verdict is not a round and is never consensus. Retry it once as a fresh job with the same packet. A second failure sets the status to `failed`, and Phase 2 waits for the user.
   - Track it in the goal file's `## Spec Review` block: the `status:` line, and one line per round with its jobId and your disposition of each blocking finding. Any status other than `not run` means the automatic review is spent for this run. An adjusted plan, a thin review and a resumed session never start a new one. Only an explicit user request does.
-  - The review is informed, not blind: the plan is your own answer, so nothing is withheld. When `deep_reasoner` runs on the driver's own vendor it still runs, and the receipt notes `same-vendor`.
+  - The review is informed, not blind: the plan is your own answer, so nothing is withheld. When `deep_reasoner` runs on the same vendor as the agent that wrote the plan it still runs, and the receipt notes `same-vendor`.
 
 ## Phase 2: Delegate
 
