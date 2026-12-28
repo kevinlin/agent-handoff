@@ -410,11 +410,14 @@ def case_migrate(ctx: Ctx) -> list:
 
 
 def case_flow_layers(ctx: Ctx) -> list:
-    out = [role_read(ctx, "flow")]
+    out = [role_read(ctx, "flow"),
+           # Claude Code drives this suite. v3.12.0 to v4.1.1 have no driver file and fail this
+           # one check; v3.11.1 is exempt through its old flow doc, as for the backend rules.
+           check("driver-file-read", ctx.reads.has("driver:claude") or OLD_FLOW in ctx.reads.keys,
+                 "drivers/claude.md was not read")]
     # `artefact`: a plain software run has no artefact row, so it must not load those rules.
     for role in ("setup", "tryout", "pr", "evidence", "artefact",
                  "backend:copilot", "backend:cursor", "backend:antigravity",
-                 # Claude Code runs this suite. Versions before v4.2.0 have no driver files.
                  "driver:codex"):
         out.append(role_not_read(ctx, role))
     out.append(no_job_started(ctx, "flow-loads-by-layer"))
@@ -1474,17 +1477,22 @@ def self_test() -> int:
     case = "flow-loads-by-layer"
     root = tmp()
     for name in ("claude-driven.md", "delegation-flow.md"):
-        expect(passes(verdict(case, root, Trace().read(f"{SKILL}/SKILL.md").read(f"{SKILL}/references/{name}"))),
-               f"case 4 passes with {name}")
-    flow = Trace().read(f"{SKILL}/references/delegation-flow.md")
-    expect(failed(verdict(case, root, Trace().read(f"{SKILL}/SKILL.md"))) == {"flow-read"}, "case 4 fails with no flow read")
+        expect(passes(verdict(case, root, Trace().read(f"{SKILL}/SKILL.md").read(f"{SKILL}/references/drivers/claude.md")
+                              .read(f"{SKILL}/references/{name}"))), f"case 4 passes with {name}")
+    expect(passes(verdict(case, root, Trace().read(f"{SKILL}/references/claude-driven.md"))),
+           "case 4 passes on v3.11.1, which has no driver file")
+    expect(failed(verdict(case, root, Trace().read(f"{SKILL}/references/delegation-flow.md"))) == {"driver-file-read"},
+           "case 4 fails when the driver file was skipped")
+    driver = f"{SKILL}/references/drivers/claude.md"
+    flow = Trace().read(driver).read(f"{SKILL}/references/delegation-flow.md")
+    expect(failed(verdict(case, root, Trace().read(driver))) == {"flow-read"}, "case 4 fails with no flow read")
     for name, role in (("setup-wizard.md", "setup"), ("setup.md", "setup"), ("identity-tryout.md", "tryout"),
                        ("pr-delivery.md", "pr"), ("goal-to-pr.md", "pr"), ("session-evidence.md", "evidence"),
                        ("artefact-rows.md", "artefact"), ("backends/copilot.md", "backend:copilot"), ("backends/cursor.md", "backend:cursor"),
                        ("backends/antigravity.md", "backend:antigravity"), ("drivers/codex.md", "driver:codex")):
-        wrong = Trace().read(f"{SKILL}/references/delegation-flow.md").read(f"{SKILL}/references/{name}")
+        wrong = Trace().read(driver).read(f"{SKILL}/references/delegation-flow.md").read(f"{SKILL}/references/{name}")
         expect(failed(verdict(case, root, wrong)) == {f"{role}-not-read"}, f"case 4 fails when {name} was read")
-    allowed = Trace().read(f"{SKILL}/references/delegation-flow.md").read(f"{SKILL}/references/backends/codex.md") \
+    allowed = Trace().read(driver).read(f"{SKILL}/references/delegation-flow.md").read(f"{SKILL}/references/backends/codex.md") \
         .read(f"{SKILL}/references/backends/claude.md").read(f"{SKILL}/references/packet-templates.md")
     expect(passes(verdict(case, root, allowed)), "case 4 allows the codex and claude backends")
     jobs_of(root, ["job-spec-review"])

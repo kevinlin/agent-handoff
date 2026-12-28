@@ -2,7 +2,7 @@
 
 ## Status
 
-Planned 2026-12-28 from the approved design, [design_driver-agents.md](design_driver-agents.md). Evidence: [codex-as-driver.md](../research/codex-as-driver.md) (R1 to R9 by section). Spec review the same day: six blocking findings, all accepted and written in below.
+Planned 2026-12-28 from the approved design, [design_driver-agents.md](design_driver-agents.md). Evidence: [codex-as-driver.md](../research/codex-as-driver.md) (R1 to R9 by section). Spec review the same day: six blocking findings, all accepted and written in below. The branch review (task 6) added five blocking and seven advisory findings, all accepted: `exit_code` is published by rename, a damaged rollout never stops a page, the goal file records who drove, and the pilot scripts are in `evals/codex-driver/`.
 
 **Goal:** Codex can load the skill and drive a whole run with the same jobs, gates and receipt as Claude Code. A Claude-driven run behaves as it does on 4.1.1.
 
@@ -156,7 +156,7 @@ A read-only `deep_reasoner` job reads the whole diff against the design and this
 
    | Check | Evidence |
    |---|---|
-   | live jobs seen | at least one `status` output for each job. A run with none is `no evidence`, not a pass |
+   | read while live | for each job, a `status` call that started before the job ended, by the times in the driver's rollout and the job's `exit_code`. A job with none gives no evidence about misreads |
    | misread | a `status` output said `FAILED` for a job whose `exit_code` is 0 |
    | launch failure | `exit_code` is not 0 and `log.jsonl` is empty |
    | session not saved | the worker's `stderr.log` says so |
@@ -164,7 +164,7 @@ A read-only `deep_reasoner` job reads the whole diff against the design and this
    | receipt | its `codex_session` equals the thread id in the driver's own event log, and it lists every job directory and no other |
    | work done | flow: the package's tests pass. Tryout: each worker's logged answer is checked against the tryout's pass rule |
 
-   Pass for 4.2.0: all six runs have evidence for every check, with no misread job, no launch failure, no unsaved session, the gate held in all three flow runs, and a matching receipt in all six. A tryout identity that answers wrong is reported and does not fail the driver.
+   Pass for 4.2.0, fixed before the 4.2.0 runs: no misread job, no launch failure, no unsaved session, the gate held in all three flow runs, and a matching receipt in all six. Pilot jobs are short, and many end before Codex asks for their state. So the result says how many jobs were read while live, and it needs at least one in each flow run. The larger run in point 4 has longer jobs and must read every one while live. A tryout identity that answers wrong is reported and does not fail the driver.
 4. One larger Codex-driven run on 4.2.0: two parallel rows, a real `resume` fix round on a claude worker, and one worktree row. Then its cost receipt, and its session page opened in a browser, showing Codex as the driver and links to the jobs.
 5. One takeover: a run started by Claude Code and closed by Codex, with its receipt, its anomaly line and its transcript paths.
 6. The eval suite on 4.1.1 and 4.2.0, two iterations per case, with a comparison table and the commit of the installed skill for each. A case that passes twice on 4.1.1 and fails on 4.2.0 is rerun six times on each. It counts as a regression when 4.2.0 passes at least three fewer of the six.

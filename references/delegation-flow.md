@@ -20,6 +20,7 @@ A fresh run:
 `/agent-handoff resume` skips this phase and keeps the start the run already has. Read `.handoff/goal.md` and continue from its statuses:
 
 - Open your report with the rows marked `rejected`, before any other row, each with its `## Arbitration` line, the handover in Notes, and the saved patch or kept worktree. Never reopen one yourself. Reopening is the user's call, and it is a new run: stamp a new start.
+- Compare the last line of `## Driver` with your own agent and session id. When they differ, add your line. A goal file from before 4.2.0 has no such block: add it with your line only.
 - With a row, or the plan, in `rejected` or `arbitration`, read `references/arbitration.md` before you act on it. An arbiter job that is still running, or still owed its one retry, is an open chain: finish it. One that ended in `no verdict` stays in `arbitration` until the user moves it.
 - A `## Spec Review` status that is not terminal means a review chain is open. Finish that chain. Do not start another.
 
@@ -52,7 +53,7 @@ A fresh run:
   - At the cap with a blocking finding still declined, escalate (`references/arbitration.md`).
   - A review job that fails, stalls, or returns neither findings nor a one-line "sound" verdict is not a round and is never consensus. Retry it once as a fresh job with the same packet. A second failure sets the status to `failed`, and Phase 2 waits for the user.
   - Track it in the goal file's `## Spec Review` block: the `status:` line, and one line per round with its jobId and your disposition of each blocking finding. Any status other than `not run` means the automatic review is spent for this run. An adjusted plan, a thin review and a resumed session never start a new one. Only an explicit user request does.
-  - The review is informed, not blind: the plan is your own answer, so nothing is withheld. When `deep_reasoner` runs on the same vendor as the agent that wrote the plan it still runs, and the receipt notes `same-vendor`.
+  - The review is informed, not blind: the plan is your own answer, so nothing is withheld. When `deep_reasoner` runs on the same vendor as the agent on the first line of `## Driver` it still runs, and the receipt notes `same-vendor`.
 
 ## Phase 2: Delegate
 

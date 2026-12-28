@@ -8,6 +8,9 @@
 ## Goal
 [One why-forward sentence: working on X for Y, so that Z. Done when: <verifiable completion condition>. Anti-Goodhart: the done_when check must not be satisfiable by deleting tests, skipping steps, or weakening the acceptance bar — if it can be, fix the check, not the standard.]
 
+## Driver
+[<Claude Code | Codex> · <session id>. One line per session that drove the run. The first line wrote the plan.]
+
 ## Checkpoint Rule
 Pause for the user only on: a destructive or irreversible action, a real
 scope change, or something only the user can provide. Otherwise keep going
@@ -51,6 +54,7 @@ status: pending | in_progress | delegated | review | rework-<n> | arbitration | 
 
 ## Rules
 
+- `## Driver` gets your line when you write the plan, from `CLAUDE_CODE_SESSION_ID` or `CODEX_THREAD_ID`.
 - One row per task. `identity` is the capability the work needs (Phase 1 of the flow), or `-` for a row the driver keeps inline. Which CLI runs a row is the identity's config and is never written in this table.
 - `arbiter` takes no routine rows. `references/arbitration.md` invokes it.
 - `acceptance` is verifiable: a command to run, a behaviour to observe, or evidence to inspect (`references/artefact-rows.md`). Phase 4 reviews against it.
