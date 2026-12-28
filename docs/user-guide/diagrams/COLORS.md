@@ -10,11 +10,11 @@ Colour codes for the SVG diagrams in this folder. One colour means one thing in 
 | `fast_worker` | `#d97706` amber | `#b45309` | `#fffbeb` |
 | `arbiter` | `#be185d` pink | `#be185d` | `#fdf2f8` |
 | `e2e_tester`, `operator` | `#0891b2` cyan | `#0e7490` | white |
-| The driver (Claude Code, not an identity) | `#D97757` Claude orange | `#b4532f` | `#fdf2ee`, soft border `#f5cdbf` |
+| The driver (Claude Code or Codex, not an identity) | `#D97757` Claude orange | `#b4532f` | `#fdf2ee`, soft border `#f5cdbf` |
 
 - The Worker CLI lane in `handoff-lifecycle.svg` uses teal, so it stands apart from the driver lane above it: border `#0d9488`, label `#0f766e`, lane tint `rgba(13,148,136,0.05)`, lane border `#99f6e4`, label column `rgba(13,148,136,0.10)`. The job box and the fix-round box in that lane use the same teal border.
 - In the other diagrams, a generic "worker" (any identity in a job) still uses the `fast_worker` amber. Example: "the worker" in `review-gates.svg` and `handoff-packet-anatomy.svg`.
-- The driver uses Claude orange because the driver is always Claude Code. It matches the Claude icon.
+- The driver keeps Claude orange from when it was always Claude Code. Since v4.2.0 it can be Codex. The colour means "the driver", whichever agent that is, and `handoff-lifecycle.svg` shows both icons.
 - Driver lane tint: `rgba(217,119,87,0.06)`, label column `rgba(217,119,87,0.10)`.
 
 ## Worker CLIs (backends)

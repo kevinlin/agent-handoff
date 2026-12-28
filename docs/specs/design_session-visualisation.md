@@ -153,7 +153,7 @@ Reconciliation failure is **per lane, not per diagram**. A lane that reconciles 
 
 A **show hotspots** toggle outlines them. Misalignment then costs one glance instead of one wrong click, and it is the calibration knob a declarative contract over hand-drawn geometry needs.
 
-Clicking a delegated lane opens that job's transcript tab. Clicking a `driver` lane opens the session facts tab, since the driver's own Claude Code session is not a delegated job and `render-transcript.py` does not render it.
+Clicking a delegated lane opens that job's transcript tab. Clicking a `driver` lane opens the session facts tab, since the driver's own session, Claude Code or Codex, is not a delegated job and `render-transcript.py` does not render it.
 
 ### Both assets exist before the browser opens
 

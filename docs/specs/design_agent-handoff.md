@@ -2,7 +2,7 @@
 
 ## Context
 
-Handoff is one flow with one driver. Claude Code plans, splits, delegates, monitors, and quality-gates; a worker CLI executes whatever the split assigned to an identity, on that identity's configured backend — `codex`, a second `claude`, `copilot`, `cursor`, or `antigravity`. Delegation buys exactly two things: execution on a subscription meter instead of the driver's, and a driver context window kept clear of execution history it will never read again.
+Handoff is one flow with one driver: the agent that loaded the skill, Claude Code or, from v4.2.0, Codex. The driver plans, splits, delegates, monitors, and quality-gates; a worker CLI executes whatever the split assigned to an identity, on that identity's configured backend — `codex`, `claude`, `copilot`, `cursor`, or `antigravity`. Delegation buys exactly two things: execution on a subscription meter instead of the driver's, and a driver context window kept clear of execution history it will never read again.
 
 Both claims are cheap to make and easy to fake. A driver that accepts a worker's summary has bought neither: it has bought a story about a diff it never read. The four phases below exist to keep the claim honest, and Phase 4 is where that happens.
 
@@ -18,6 +18,7 @@ Not covered, deliberately, each having its own design of record or none:
 | --- | --- |
 | Job state tracking — the `.handoff/jobs/<jobId>/` layout as a subsystem | `scripts/delegate-job.sh` header comment |
 | Session evidence, transcripts, session receipt, cost receipt | `docs/specs/design_agent-handoff-evidence.md` |
+| What differs between the two drivers: the Codex sandbox, monitoring, session ids | `docs/specs/design_driver-agents.md` |
 | Identity configuration engine and setup wizard | `docs/specs/design_agent-identities-and-config.md` |
 | Each worker CLI: discovery, command lines, posture flags, resume, catalogues, smoke | `docs/specs/design_cli-backends.md` |
 
@@ -191,7 +192,7 @@ No wording in a prompt can move a job onto a different vendor or meter: routing 
 
 ### The launch
 
-`submit` creates the job directory, copies the prompt in once (never rewritten — it is the record of what was asked), writes `run.sh` (the command actually executed, flags included), then starts the worker detached with `stdin </dev/null` so a long prompt cannot leave it waiting on a terminal that is not there. The worker runs in its own session and keeps none of the caller's descriptors above 2: Cursor's shell tool SIGKILLs a call's process group when a child still holds one of the call's pipes 5 s after the call ends, and `nohup` does not escape that (4.1.1). The returned jobId goes into the row with `status=delegated`; `status` is the deduplication key across ticks and sessions, and a stale row causes duplicate delegation. Independent rows submit in parallel.
+`submit` creates the job directory, copies the prompt in once (never rewritten — it is the record of what was asked), writes `run.sh` (the command actually executed, flags included), then starts the worker detached with `stdin </dev/null` so a long prompt cannot leave it waiting on a terminal that is not there. The worker runs in its own session and keeps none of the caller's descriptors above 2: Cursor's shell tool SIGKILLs a call's process group when a child still holds one of the call's pipes 5 s after the call ends, and `nohup` does not escape that (4.1.1). Inside Codex's sandbox `submit`, `resume`, `cancel` and `cleanup` are refused before anything is created, because the worker would inherit the sandbox (4.2.0). The returned jobId goes into the row with `status=delegated`; `status` is the deduplication key across ticks and sessions, and a stale row causes duplicate delegation. Independent rows submit in parallel.
 
 One backend needed a fix here: Copilot emits `sessionId` only on its terminal event, so a job that died mid-run would have no id to resume from. `--session-id` sets the UUID for a new session, so Handoff generates one at submit and persists it before launch. A crashed copilot job then has the resume parity the other two backends get for free.
 
@@ -262,7 +263,7 @@ Progress is read off disk, never held in context. The phase has one decision, an
 
 **Under about five minutes** — block on it: `status <jobId> --wait --timeout 300`. Note the exit-code shape: with `--wait`, a timeout while still RUNNING returns 2; otherwise DONE and RUNNING both exit 0 and only FAILED and CANCELLED exit non-zero. The printed `state:` line is the real signal a caller must parse, not the exit code.
 
-**Long or parallel** — arm the built-in `/loop` skill at a five-minute interval. The tick prompt is the whole monitoring program.
+**Long or parallel** — one tick every five minutes. Claude Code arms its built-in `/loop` skill with the tick as the prompt. Codex has no scheduler, so it keeps its turn open on `status --wait --timeout 300` and runs a tick each time that returns. The tick is the whole monitoring program either way.
 
 ### The tick, in order
 
@@ -274,7 +275,7 @@ Progress is read off disk, never held in context. The phase has one decision, an
 
 Context carries nothing between ticks, by design. That is what lets a tick fired an hour later, or a session resumed after a crash, pick the run up without rebuilding anything, and what keeps monitoring off the metered path.
 
-`job_state` derives the four states from files rather than from memory: `cancelled` marker → CANCELLED; `exit_code` present → DONE or FAILED by its value; live `pid` → RUNNING; and a dead pid with no `exit_code` → FAILED, which is how a crash or a reboot reports itself instead of hanging as RUNNING forever.
+`job_state` derives the four states from files rather than from memory: `cancelled` marker → CANCELLED; `exit_code` present → DONE or FAILED by its value; live `pid` → RUNNING; and a dead pid with no `exit_code` → FAILED, which is how a crash or a reboot reports itself instead of hanging as RUNNING forever. Two details keep a healthy job out of that last state (4.2.0). A probe refused with EPERM means alive: Codex's sandbox refuses a signal to any process outside it, and before 4.2.0 every live job read `FAILED` from there. And `exit_code` is read once more after the pid is found dead, because a job can write it and exit between the two reads.
 
 `status` makes one parsed pass over the log for both the last event type and the denial count. Counting denials by `grep` would miss valid JSON with whitespace after a colon and would match an unrelated `code` field anywhere on the line; the denial shapes also differ per backend, which a pattern cannot tell apart. The backend is read from `meta` and passed in as an *input*, never sniffed from event shape — Copilot's terminal event is `type: "result"`, the same type name Claude's stream-json uses with a completely different payload, so a backend-blind parser mis-reads a copilot log without erroring.
 
@@ -466,6 +467,7 @@ The honest summary, because a design that claims uniform enforcement is lying ab
 | A plan-mode job's writes | `agy`'s headless auto-deny | a user allow rule might approve one; the driver checks the tree and, on a change, rejects the output, saves it to `.handoff/rejected/<task-id>.patch`, restores the paths, and records `read-only write` |
 | A fix round that lost its session | `status` and `result` id comparison | warns; the round's output lacks the parent's context, and the driver resubmits |
 | A run cut short by a print timeout | the pinned `0s`, then the `print_timeout` error | output is partial; the driver treats the job as failed and resubmits |
+| A Codex driver starts and stops workers outside its sandbox | script on macOS (`delegate-job.sh` refuses when `CODEX_SANDBOX` is set); prompt elsewhere (`references/drivers/codex.md`) | on Linux, a worker that fails at launch or loses its session |
 | Worktree base pinning | script (`rev-parse` before the job dir exists) | none available |
 | Dirty worktree cleanup | script (refuses, reports) | none available |
 | Concurrent `goal.md` writes | script (compare-and-set) | none available |

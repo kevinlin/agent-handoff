@@ -52,7 +52,7 @@
 
   <!-- loop -->
   <circle cx="700" cy="300" r="140" fill="none" stroke="#cbd5e1" stroke-width="1.2" stroke-dasharray="3,5"/>
-  <text x="700" y="288" class="name m" text-anchor="middle">/loop tick</text>
+  <text x="700" y="288" class="name" text-anchor="middle">monitor tick</text>
   <text x="700" y="310" class="line" text-anchor="middle">every 5 minutes</text>
   <text x="700" y="332" class="small" text-anchor="middle">nothing is carried over</text>
 

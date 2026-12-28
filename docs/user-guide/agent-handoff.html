@@ -192,13 +192,13 @@
 
 <header>
   <h1>Agent Handoff — user guide</h1>
-  <p class="lede">Agent Handoff (Handoff) is a Claude Code skill that divides coding work between a driver and worker agents. Claude Code is the driver: it plans the work, divides it into tasks, and accepts or rejects the result. Each delegated task runs as a background job on one of five worker CLIs: Codex, Claude Code, GitHub Copilot, Cursor, or Antigravity. The config of each identity selects its worker, and each worker pays from its own account. The driver uses less of its quota and its context window. It still reads the full diff against acceptance criteria that it wrote before the work started. For a row that has no diff, such as a render, it reads the evidence of the row instead.</p>
-  <p class="meta">user guide · kevinlin/agent-handoff @ v4.1.1 · updated 2026-12-06</p>
+  <p class="lede">Agent Handoff (Handoff) is a skill for Claude Code and Codex. It divides coding work between a driver and worker agents. The agent that you start it in is the driver: it plans the work, divides it into tasks, and accepts or rejects the result. Each delegated task runs as a background job on one of five worker CLIs: Codex, Claude Code, GitHub Copilot, Cursor, or Antigravity. The config of each identity selects its worker, and each worker pays from its own account. The driver uses less of its quota and its context window. It still reads the full diff against acceptance criteria that it wrote before the work started. For a row that has no diff, such as a render, it reads the evidence of the row instead.</p>
+  <p class="meta">user guide · kevinlin/agent-handoff @ v4.2.0 · updated 2026-12-28</p>
 </header>
 
 <h2 id="overview">How a run works</h2>
 
-<p>A run has five phases, and Claude Code drives all of them:</p>
+<p>A run has five phases, and the driver does all of them:</p>
 
 <ol>
   <li><strong>Plan and split.</strong> The driver writes the plan to <code>.handoff/goal.md</code> and divides the work into task rows. It tests its own split, and <code>deep_reasoner</code> reviews the plan before you see it.</li>
@@ -209,7 +209,7 @@
 </ol>
 
 <figure>
-  <img src="diagrams/handoff-lifecycle.svg" alt="Agent Handoff as five phase columns over three lanes. In plan and split, Claude Code writes goal.md, attacks its own split at the adversarial gate, and sends the plan to deep_reasoner for a read-only spec review before it reaches you. In delegate, a packet and a role become one background job per row on codex, claude, copilot, cursor, or antigravity, and bad routing is refused before any job exists. Monitor reads each job's state off disk and handles anomalies. Full review checks the whole diff against goal.md and sends a failing one back as a resume fix round. The spec review and the fix rounds both go to the arbiter at their cap. Wrap up writes the receipt, and a strip below lists what every packet carries.">
+  <img src="diagrams/handoff-lifecycle.svg" alt="Agent Handoff as five phase columns over three lanes. In plan and split, the driver (Claude Code or Codex) writes goal.md, attacks its own split at the adversarial gate, and sends the plan to deep_reasoner for a read-only spec review before it reaches you. In delegate, a packet and a role become one background job per row on codex, claude, copilot, cursor, or antigravity, and bad routing is refused before any job exists. Monitor reads each job's state off disk and handles anomalies. Full review checks the whole diff against goal.md and sends a failing one back as a resume fix round. The spec review and the fix rounds both go to the arbiter at their cap. Wrap up writes the receipt, and a strip below lists what every packet carries.">
   <figcaption>The five phases, the worker below them, and the files that each phase writes.</figcaption>
 </figure>
 
@@ -225,7 +225,7 @@
 
 <table>
   <tr><th>Word</th><th>Meaning</th></tr>
-  <tr><td>Driver</td><td>The Claude Code session that plans the work, sends jobs, and accepts or rejects the results</td></tr>
+  <tr><td>Driver</td><td>The Claude Code or Codex session that plans the work, sends jobs, and accepts or rejects the results</td></tr>
   <tr><td>Worker</td><td>The CLI that does one delegated task: Codex, Claude Code, GitHub Copilot, Cursor, or Antigravity</td></tr>
   <tr><td>Identity</td><td>A named capability level, such as <code>fast_worker</code>. The config gives each identity a backend, a model, an effort, and a permission mode</td></tr>
   <tr><td>Backend</td><td>The config value that selects the worker CLI of an identity: <code>codex</code>, <code>claude</code>, <code>copilot</code>, <code>cursor</code>, or <code>antigravity</code></td></tr>
@@ -251,6 +251,18 @@
   <tr><td><code>/agent-handoff visualise</code></td><td>Shows the full run on one local page: timeline, transcripts, cost, facts, and denials</td></tr>
   <tr><td><code>/agent-handoff migrate</code></td><td>Moves the evidence of a repo used before v3.11.0 into <code>.handoff/sessions/</code>. It shows the plan first and never overwrites a file</td></tr>
 </table>
+
+<h3 id="codex-driver">When Codex drives</h3>
+
+<p>From v4.2.0 you can start a run in Codex. In Codex, type <code>$agent-handoff</code> where this guide says <code>/agent-handoff</code>. One config serves both drivers. The phases, the gates, and the receipt are the same. Three things are different:</p>
+
+<ul>
+  <li><strong>Codex asks before it starts a job.</strong> A worker CLI cannot do its work inside the Codex sandbox. Codex therefore runs <code>submit</code>, <code>resume</code>, <code>cancel</code>, and <code>cleanup</code> outside it, and you approve each command. The setup page and the session page also need this approval. If a command runs inside the sandbox by mistake, the script refuses it and creates no job.</li>
+  <li><strong>Codex waits in the open turn.</strong> It has no scheduler. If you interrupt the turn, the jobs continue. Type <code>$agent-handoff resume</code> to continue the run.</li>
+  <li><strong>The receipt shows <code>codex_session</code>.</strong> The cost receipt reads the driver’s token counters from that Codex session.</li>
+</ul>
+
+<p>You can approve the job runner once with a Codex rule. The <a href="../../README.md#driving-from-codex">README</a> shows the rule and what it permits. Handoff was tested with <code>codex exec</code> on macOS only.</p>
 
 <h2 id="identities">1 · Agent identities and setup</h2>
 
@@ -429,7 +441,7 @@ implementation_max_rounds = 3</code></pre>
 <p>Each handoff in the flow has a named packet. The packets differ mainly in what they let the receiver do.</p>
 
 <figure>
-  <img src="diagrams/handoff-packet-anatomy.svg" alt="Claude Code at the centre sending five named packets: a delegation packet to the worker; a goal packet to you with the plan, the open decisions and what a yes authorizes; a spec review packet to deep_reasoner carrying the plan verbatim with no permission to change anything; an arbitration packet to the arbiter with both sides and the evidence; and e2e packets to e2e_tester with the spec inline, a named test target and a branch of their own. A strip below lists what every packet carries: why the work matters, one clear task, acceptance you can run, where it may not go, and a reply without filler.">
+  <img src="diagrams/handoff-packet-anatomy.svg" alt="The driver at the centre sending five named packets: a delegation packet to the worker; a goal packet to you with the plan, the open decisions and what a yes authorizes; a spec review packet to deep_reasoner carrying the plan verbatim with no permission to change anything; an arbitration packet to the arbiter with both sides and the evidence; and e2e packets to e2e_tester with the spec inline, a named test target and a branch of their own. A strip below lists what every packet carries: why the work matters, one clear task, acceptance you can run, where it may not go, and a reply without filler.">
   <figcaption>The spec review packet is the only packet that gives fewer permissions than the shared template: findings only, and no edits.</figcaption>
 </figure>
 
@@ -668,7 +680,7 @@ receipt_schema_version: 8</code></pre>
   <li>A role that nobody verified stays in the list with its <code>verified</code> flag as it is. The receipt never removes it.</li>
 </ul>
 
-<p>The receipt script validates the receipt before it writes it. It refuses an invalid receipt and saves a valid one to <code>.handoff/sessions/&lt;date&gt;_&lt;session_id&gt;/</code>. The script reads the session id from <code>CLAUDE_CODE_SESSION_ID</code>, which Claude Code sets, so the driver does not pass it. It also saves a copy of the run’s goal file beside the receipt, as <code>goal-&lt;stamp&gt;.md</code>, when the goal file names a job the receipt lists. The next run rewrites <code>.handoff/goal.md</code>, and the copy keeps this run’s plan and notes. The cost receipt and the session page look under <code>.handoff/sessions/</code> when you name no file. You can validate a saved receipt again with the same check that CI uses. A receipt with an old schema fails. In that case, generate it again, and do not edit it by hand.</p>
+<p>The receipt script validates the receipt before it writes it. It refuses an invalid receipt and saves a valid one to <code>.handoff/sessions/&lt;date&gt;_&lt;session_id&gt;/</code>. The script reads the session id from the environment, so the driver does not pass it: <code>claude_session</code> from <code>CLAUDE_CODE_SESSION_ID</code>, or <code>codex_session</code> from <code>CODEX_THREAD_ID</code> when Codex drives. If the two agents share a run, the receipt names the one that closes it. It also saves a copy of the run’s goal file beside the receipt, as <code>goal-&lt;stamp&gt;.md</code>, when the goal file names a job the receipt lists. The next run rewrites <code>.handoff/goal.md</code>, and the copy keeps this run’s plan and notes. The cost receipt and the session page look under <code>.handoff/sessions/</code> when you name no file. You can validate a saved receipt again with the same check that CI uses. A receipt with an old schema fails. In that case, generate it again, and do not edit it by hand.</p>
 
 <div class="callout alert">
   <p><strong>Handoff does not report invented token savings.</strong> If exact numbers are not available, the run reports facts that you can verify. It names the backend of each job and counts the jobs and fix rounds. It also states that the driver read the full diff against the acceptance criteria, and that the checks passed. Three claims are not permitted, because no counter supports them: context that the driver did not use, money that was actually billed, and the difference between two numbers shown as a saving.</p>

@@ -8,11 +8,11 @@ web
 
 ## Users
 
-Solo developers running Claude Code on their own machine who want their driver quota and context window to go further by delegating execution to a worker CLI (Codex, a second Claude Code, GitHub Copilot, Cursor, or Antigravity). They open the UI pages locally: the config wizard on first run or when they swap identities, and the session view right after a run, to check what ran where, what failed, and what it cost.
+Solo developers running Claude Code or Codex on their own machine who want their driver quota and context window to go further by delegating execution to a worker CLI (Codex, Claude Code, GitHub Copilot, Cursor, or Antigravity). They open the UI pages locally: the config wizard on first run or when they swap identities, and the session view right after a run, to check what ran where, what failed, and what it cost.
 
 ## Product Purpose
 
-Agent Handoff is an Agent Skill, not an app. Claude Code plans, splits, and signs off; a worker CLI executes delegated tasks as durable background jobs; the driver reads the full diff before accepting it. Every run that delegates at least one job ends in a generated Handoff Session Receipt; a run that delegates nothing gets none. The UI surfaces exist to make setup safe and previewable, and to make a finished run inspectable from files on disk.
+Agent Handoff is an Agent Skill, not an app. the driver, Claude Code or Codex, plans, splits, and signs off; a worker CLI executes delegated tasks as durable background jobs; the driver reads the full diff before accepting it. Every run that delegates at least one job ends in a generated Handoff Session Receipt; a run that delegates nothing gets none. The UI surfaces exist to make setup safe and previewable, and to make a finished run inspectable from files on disk.
 
 Success: a user configures identities without hand-editing TOML, and after a run can see each job, its transcript, and its measured cost, without trusting any summary they can't trace back to a receipt or job log.
 
@@ -42,7 +42,7 @@ The driver never accepts delegated work on a worker's summary. It reviews the co
 ## Brand Commitments
 
 - Own identity, not Zühlke-branded.
-- Name: Agent Handoff (short form Handoff). Tagline: "Claude Code decides, a worker CLI executes — every handoff leaves a receipt."
+- Name: Agent Handoff (short form Handoff). Tagline: "Claude Code or Codex decides, a worker CLI executes — every handoff leaves a receipt."
 - Logo: `assets/logo.png`. Version badge colour `#ef6f4f`.
 - Voice: plain, factual, evidence-first. No decorative emoji.
 

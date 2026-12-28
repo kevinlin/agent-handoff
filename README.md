@@ -2,16 +2,16 @@
 
 # Agent Handoff
 
-> Claude Code decides, a worker CLI executes — every handoff leaves a receipt.
+> Claude Code or Codex decides, a worker CLI executes — every handoff leaves a receipt.
 
 [![Agent Skills](https://img.shields.io/badge/Agent%20Skills-agent--handoff-blueviolet)](SKILL.md)
-[![Version: 4.1.1](https://img.shields.io/badge/version-4.1.1-ef6f4f)](CHANGELOG.md)
+[![Version: 4.2.0](https://img.shields.io/badge/version-4.2.0-ef6f4f)](CHANGELOG.md)
 [![GitHub stars](https://img.shields.io/github/stars/kevinlin/agent-handoff?style=flat-square&color=f5c542)](https://github.com/kevinlin/agent-handoff/stargazers)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-**Claude Code plans, splits, and signs off. A worker CLI does the work as a background job — Codex on its own subscription, a second Claude Code, GitHub Copilot on its AI credits, Cursor on its meter, or Antigravity on its meter. The driver's quota and context window go further, and the driver still reads every diff before it accepts it.**
+**Claude Code or Codex plans, splits, and signs off. A worker CLI does the work as a background job — Codex on its own subscription, Claude Code, GitHub Copilot on its AI credits, Cursor on its meter, or Antigravity on its meter. The driver's quota and context window go further, and the driver still reads every diff before it accepts it.**
 
-[Install](#install) · [Showcase](#showcase) · [Use It](#use-it) · [How The Flow Runs](#how-the-flow-runs) · [User Guide](docs/user-guide/agent-handoff.html) · [Cost Pressure Model](#cost-pressure-model) · [What It Solves](#what-it-solves) · [Safety](#safety) · [Verify](#verify)
+[Install](#install) · [Showcase](#showcase) · [Use It](#use-it) · [How The Flow Runs](#how-the-flow-runs) · [Driving from Codex](#driving-from-codex) · [User Guide](docs/user-guide/agent-handoff.html) · [Cost Pressure Model](#cost-pressure-model) · [What It Solves](#what-it-solves) · [Safety](#safety) · [Verify](#verify)
 
 <a href="assets/promo.mp4">
 <img src="assets/promo.gif" alt="Agent Handoff in 30 seconds: one driver session carrying every task on one meter; the logo; a goal file split into rows that become background jobs on Codex and Claude Code; the driver reading a whole diff against acceptance criteria, with one fix round; the session receipt; the install command" width="860" />
@@ -31,6 +31,8 @@ One-line install with `npx`:
 npx skills@1.5.21 add kevinlin/agent-handoff -g
 ```
 
+That installs it for the agents the installer finds. To name them, add `-a claude-code`, `-a codex`, or both.
+
 Or ask your agent to install from GitHub:
 
 ```text
@@ -42,8 +44,11 @@ Manual local install:
 ```bash
 git clone https://github.com/kevinlin/agent-handoff.git
 cd agent-handoff
-bash install.sh
+bash install.sh           # Claude Code: ~/.claude/skills/agent-handoff
+bash install.sh --codex   # Codex: ~/.agents/skills/agent-handoff
 ```
+
+In Codex, type `$agent-handoff` wherever this page says `/agent-handoff`. See [Driving from Codex](#driving-from-codex).
 
 Before first real use, say `/agent-handoff config`. Handoff opens a local page bound only to `127.0.0.1`. On it you pick a balanced, quality, or cost preset and set each identity's CLI, model, and effort. The beginner flow does not ask about project scope, local Git exclusion, or post-install checks; it sets safe defaults for them. The page shows the exact diff before you confirm. Codex models and per-model efforts come from the local CLI `model/list`; Claude aliases and efforts come from `claude --help`. Copilot models come from the account entitlement catalogue. Cursor models come from `cursor-agent models` when the page opens; the Cursor model slug carries effort, so effort is always `model`. Smoke checks the configured Cursor slug before a read-only Cursor run. Antigravity models come from `agy --output-format json models` when the page opens; an Antigravity model id carries its effort, so effort is always `model`. Smoke checks the configured id against that list before one real `agy` run.
 
@@ -112,11 +117,11 @@ python3 ~/.claude/skills/agent-handoff/scripts/handoff-session-ui.py --repo /pat
 
 <div align="center">
 <a href="docs/user-guide/diagrams/handoff-lifecycle.svg">
-<img src="docs/user-guide/diagrams/handoff-lifecycle.svg" alt="Agent Handoff as five phase columns over three lanes. In plan and split, Claude Code writes goal.md, attacks its own split at the adversarial gate, and sends the plan to deep_reasoner for a read-only spec review before it reaches you. In delegate, a packet and a role become one background job per row on codex, claude, copilot, cursor, or antigravity, and bad routing is refused before any job exists. Monitor reads each job's state off disk and handles anomalies. Full review checks the whole diff against goal.md and sends a failing one back as a resume fix round. The spec review and the fix rounds both go to the arbiter at their cap. Wrap up writes the receipt, and a strip below lists what every packet carries." width="900" />
+<img src="docs/user-guide/diagrams/handoff-lifecycle.svg" alt="Agent Handoff as five phase columns over three lanes. In plan and split, the driver (Claude Code or Codex) writes goal.md, attacks its own split at the adversarial gate, and sends the plan to deep_reasoner for a read-only spec review before it reaches you. In delegate, a packet and a role become one background job per row on codex, claude, copilot, cursor, or antigravity, and bad routing is refused before any job exists. Monitor reads each job's state off disk and handles anomalies. Full review checks the whole diff against goal.md and sends a failing one back as a resume fix round. The spec review and the fix rounds both go to the arbiter at their cap. Wrap up writes the receipt, and a strip below lists what every packet carries." width="900" />
 </a>
 </div>
 
-Claude Code drives five steps. It plans the work and splits it into one row per identity, then attacks its own split: a row that fails the gate is fixed before anything leaves the driver. `deep_reasoner` reads the plan before you do. Each surviving row goes to a worker CLI as a background job with its own jobId. The backend (Codex, a second Claude Code, Copilot, Cursor, or Antigravity) comes from the identity's config, and the job looks the same on all five. The driver checks the job's status on disk instead of holding its history in context. When the job finishes, the driver reads the whole diff against `.handoff/goal.md`. A diff that fails goes back to the same worker session as a fix round, within the review cap (three passes by default); if findings are still open after the last pass, the arbiter rules on the dispute. A diff that passes goes to wrap up, which writes the session receipt.
+The driver, Claude Code or Codex, runs five steps. It plans the work and splits it into one row per identity, then attacks its own split: a row that fails the gate is fixed before anything leaves the driver. `deep_reasoner` reads the plan before you do. Each surviving row goes to a worker CLI as a background job with its own jobId. The backend (Codex, Claude Code, Copilot, Cursor, or Antigravity) comes from the identity's config, and the job looks the same on all five. The driver checks the job's status on disk instead of holding its history in context. When the job finishes, the driver reads the whole diff against `.handoff/goal.md`. A diff that fails goes back to the same worker session as a fix round, within the review cap (three passes by default); if findings are still open after the last pass, the arbiter rules on the dispute. A diff that passes goes to wrap up, which writes the session receipt.
 
 The [user guide](docs/user-guide/agent-handoff.html) walks through the whole thing in five parts, each with its own diagrams under [`docs/user-guide/diagrams/`](docs/user-guide/diagrams/):
 
@@ -132,7 +137,28 @@ The prose those diagrams illustrate is [`references/delegation-flow.md`](referen
 
 [`docs/skill-structure.md`](docs/skill-structure.md) is the map of what the skill loads into context, and when.
 
+## Driving from Codex
+
+From v4.2.0 Codex can drive a run too. The flow, the gates, the config and the receipt are the same. Three things differ:
+
+- **Jobs start outside Codex's sandbox.** A worker CLI inherits the sandbox it starts in, and inside it most of them cannot start. So Codex asks you to approve each command that starts, resumes or cancels a job. The job runner refuses one that runs inside the sandbox and says how to run it again.
+- **Codex keeps its turn open while jobs run.** It has no scheduler like Claude Code's `/loop`. If you interrupt it, the jobs carry on, and `$agent-handoff resume` picks the run up.
+- **The receipt records `codex_session`,** the Codex thread id. The cost receipt then counts the driver's tokens from the Codex transcript.
+
+To approve the job runner once instead of at each job, add a rule to `~/.codex/rules/default.rules`, with the path of your install:
+
+```python
+prefix_rule(pattern=["bash", "/Users/you/.agents/skills/agent-handoff/scripts/delegate-job.sh"], decision="allow")
+```
+
+Know what it permits. With this rule Codex can start any configured worker outside its sandbox without asking you, and that includes an identity set to `allow-all`. Handoff never writes the rule.
+
+This was tested with `codex exec` on macOS. The approval prompt in the interactive CLI, the desktop app, the IDE extension and Linux were not. Codex Cloud cannot drive a run, because the worker CLIs are on your machine.
+
 ## Cost Pressure Model
+
+This section describes a run that Claude Code drives. When Codex drives, a Codex-backed job stays on the driver's own subscription. It still keeps the execution history out of the driver's context. To move work off that meter, give `fast_worker` another backend in the config.
+
 
 Handoff saves Claude quota by keeping mechanical work off the Claude meter. Walking a batch migration file by file, writing boilerplate tests, and running a wide read-only scan all cost Claude tokens without needing Claude's judgment. Move them to the Codex subscription, and Claude still makes the planning and review calls.
 
@@ -192,14 +218,14 @@ You may already switch between Codex and Claude Code by hand. In practice that w
 Handoff turns this into a protocol:
 
 ```text
-Claude Code (driver):
+Driver (Claude Code or Codex):
   plan -> split (adversarial gate) -> delegate -> monitor loop -> full review -> receipt
 
 Worker CLI (background jobs, on the identity's configured backend):
   implement -> report -> bounded fix rounds on the same session
 ```
 
-One channel carries delegated work: the Handoff background job (`delegate-job.sh --role <identity>`, with durable state, loop monitoring, and resume rework). It runs on whichever CLI the identity's `backend` names — Codex, a second Claude Code, GitHub Copilot, Cursor, or Antigravity — and everything about the job is identical on all five. In-process subagents are the two escape hatches, for a stuck-step assist or work no identity fits. Quality-critical steps stay in the driving session even though it is the expensive seat.
+One channel carries delegated work: the Handoff background job (`delegate-job.sh --role <identity>`, with durable state, loop monitoring, and resume rework). It runs on whichever CLI the identity's `backend` names — Codex, Claude Code, GitHub Copilot, Cursor, or Antigravity — and everything about the job is identical on all five. In-process subagents are the two escape hatches, for a stuck-step assist or work no identity fits. Quality-critical steps stay in the driving session even though it is the expensive seat.
 
 Routing is never re-decided per run. To move a task to another vendor, change the config, where the change is visible. The driver cannot quietly swap a row to a cheaper identity: `delegate-job.sh` refuses a per-job `--backend` that contradicts the identity's configuration.
 
@@ -228,7 +254,7 @@ This conclusion is contested — have the arbiter blind-solve it before we decid
 
 ### The workflow
 
-- Claude Code plans, splits, integrates, and signs off. The worker implements, runs checks, and reworks.
+- The driver, Claude Code or Codex, plans, splits, integrates, and signs off. The worker implements, runs checks, and reworks.
 - Split gate: every row answers three questions in writing before it moves to a cheaper identity. A row that fails gets another identity or stays with Claude.
 - Full review: the driver reads the whole diff against the acceptance criteria in `.handoff/goal.md`. A task gets three review passes by default (`implementation_max_rounds`); if findings are still open after the last one, the arbiter rules, and a rejection stops that task for you to pick up.
 - Blind arbitration: on a contested call, `deep_reasoner` and `arbiter` answer without seeing each other's work. The driver rules, and the receipt records it.
@@ -249,7 +275,7 @@ This conclusion is contested — have the arbiter blind-solve it before we decid
 | Job transcript | `/agent-handoff transcript` | One job's `log.jsonl` as a readable HTML page, in any of the five backends' event formats. Drop a `log.jsonl` on the page to render a job from another repo |
 | Cost receipt | `/agent-handoff cost-receipt` | Measured numbers only. Codex jobs: token counters (the CLI emits no cost). Claude jobs: the CLI's own `total_cost_usd`. Copilot jobs: token counters, premium requests, and nano-AIU, which are AI credits, not money. Cursor jobs: token counters, with no cost figure. Antigravity jobs: token counters, with no cost figure. No saving is computed. [Example](assets/v3.6.1-conversation-cost-receipt.png) |
 
-From v3.11.0 one session's receipt, cost receipt, transcripts and timeline diagram sit in one folder, and from v4.1.0 each run's goal file is saved there too, `.handoff/sessions/<date>_<session_id>/`, so a plain listing sorts by day. The receipt's `claude_session` is read from `CLAUDE_CODE_SESSION_ID` when the receipt is generated. Nothing reads the old `receipts/`, `cost-receipts/` and `transcripts/` folders any more. To move an existing repo, run `/agent-handoff migrate` in it: the driver shows the plan, then applies it. Outside Claude Code, run the script once without `--apply` to see its plan, then again with it:
+From v3.11.0 one session's receipt, cost receipt, transcripts and timeline diagram sit in one folder, and from v4.1.0 each run's goal file is saved there too, `.handoff/sessions/<date>_<session_id>/`, so a plain listing sorts by day. The receipt's session is read from the environment when the receipt is generated: `claude_session` from `CLAUDE_CODE_SESSION_ID`, or `codex_session` from `CODEX_THREAD_ID` when Codex drives. Nothing reads the old `receipts/`, `cost-receipts/` and `transcripts/` folders any more. To move an existing repo, run `/agent-handoff migrate` in it: the driver shows the plan, then applies it. Outside Claude Code, run the script once without `--apply` to see its plan, then again with it:
 
 ```bash
 python3 ~/.claude/skills/agent-handoff/scripts/migrate-sessions.py --repo <repo>
@@ -284,6 +310,7 @@ Setup writes `e2e_tester` only with `--with-e2e` (see [`references/e2e-acceptanc
   - Read-only overrides both the configured posture and the Claude environment override, though the environment value is still validated first. It drops Claude's worker allowlist and Copilot's allow-all flags; Cursor and Antigravity use `--mode plan`. On Antigravity, read-only rests on plan mode in print mode, and an allow rule in your `agy` settings might let a write through (not probed), so check the tree after a read-only Antigravity job.
   - A resumed job inherits its parent's posture and read-only setting. If the parent has no recorded posture, the resume uses `default`, never `allow-all`. Warnings follow the mode that actually runs.
   - No OS-level sandbox is added for Claude under `default`. Codex denials are not counted, and `permission_denied` is advisory, so verify edits and check results on disk.
+- When Codex drives, only the commands that start or stop a worker run outside its sandbox, and each needs your approval or a rule you wrote. A worker job then has the permissions of its own CLI, not those of the Codex sandbox. See [Driving from Codex](#driving-from-codex).
 - Delegating is not handing over control: architecture, the split decision, cross-task integration, security- and correctness-critical paths, and final acceptance all stay with the driving session.
 - Never accept a diff you have not read, or an output whose evidence you have not opened, and never mark a task done because a worker said it finished.
 - A worker makes no paid API call until you have agreed to a cap, which the goal file records. Each paid row gets its own allocation, and the worker logs every call before and after it is made. A worker inherits the driving session's environment, API keys included; a Claude worker runs without the `ANTHROPIC_*` and `CLAUDE_CODE_*` variables.

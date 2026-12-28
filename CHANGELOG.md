@@ -1,5 +1,27 @@
 # Changelog
 
+## v4.2.0 (2026-12-28)
+
+### Codex can drive a run
+
+- feat: Codex is a second driver beside Claude Code. It runs the same flow, gates, config and receipt. In Codex, type `$agent-handoff` in place of `/agent-handoff`. `docs/specs/design_driver-agents.md` has the design, and `docs/research/codex-as-driver.md` has the pilot runs.
+- feat: `delegate-job.sh` refuses `submit`, `resume`, `cancel` and `cleanup` inside Codex's sandbox. A worker CLI inherits the sandbox it starts in. There, Codex, Copilot and Cursor workers cannot start, and Claude and Antigravity workers cannot save the session a fix round needs. The message says how to run the command again, and no job is created. Codex asks for your approval each time, unless you write a rule for the job runner. The README shows the rule and what it permits.
+- feat: a Codex run's receipt has a `codex_session` line with the Codex thread id, and its evidence goes to that session's folder. The cost receipt counts the driver's tokens from the Codex transcript, and says when that transcript is compressed or damaged. Receipt schema stays `8`, and every stored receipt still opens. When the variables of both agents are set, the generator refuses and asks which one is driving.
+- feat: `bash install.sh --codex` installs to `~/.agents/skills/agent-handoff`. `--status` shows both locations.
+- refactor: `references/drivers/claude.md` and `references/drivers/codex.md` hold what differs between the two agents. The flow no longer names a tool that only one of them has.
+- note: tested with `codex exec` on macOS. The approval prompt in the interactive CLI, the desktop app, the IDE extension and Linux are not tested. On Linux the refusal may not trigger.
+
+### Healthy jobs are no longer reported as failed
+
+- fix: `status` reported a live job as `FAILED` when the caller was not allowed to signal it, as inside Codex's sandbox. In a pilot, Codex wrote off a plan review that was still running.
+- fix: a job that wrote its exit code and ended while `status` was reading its files could also show as `FAILED`.
+- fix: `result` no longer fails when it cannot write its session id cache.
+
+### Clearer rules
+
+- fix: the spending-cap rule now names paid third-party services. Codex had read it as covering ordinary worker jobs, and stopped a tryout to ask for a cap.
+- Config schema stays `2`. Receipt schema stays `8`.
+
 ## v4.1.1 (2026-12-06)
 
 ### Jobs survive a Cursor-driven run

@@ -1,6 +1,6 @@
 ---
 name: Agent Handoff
-description: Claude Code decides, a worker CLI executes — every handoff leaves a receipt.
+description: Claude Code or Codex decides, a worker CLI executes — every handoff leaves a receipt.
 colors:
   paper: "light-dark(#f1f3f6, #141519)"
   surface: "light-dark(#fbfcfd, #1c1e24)"

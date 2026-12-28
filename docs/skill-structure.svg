@@ -12,17 +12,17 @@ text { font-family: 'JetBrains Mono', 'SF Mono', 'Cascadia Code', 'Noto Sans Mon
 <path d="M 150,166 L 150,214" fill="none" stroke="var(--color-highlight-stroke)" stroke-width="1.6" marker-end="url(#a-highlight)"/>
 <text x="160" y="195" fill="var(--color-highlight-stroke)" font-size="12" font-weight="400" text-anchor="start">on trigger</text>
 <path d="M 270,290 L 322,290" fill="none" stroke="var(--color-primary-stroke)" stroke-width="1.6" marker-end="url(#a-primary)"/>
-<path d="M 270,330 L 290,330 L 290,618 L 682,618" fill="none" stroke="var(--color-tertiary-stroke)" stroke-width="1.6" marker-end="url(#a-tertiary)" stroke-dasharray="5,4"/>
-<text x="300" y="611" fill="var(--color-tertiary-stroke)" font-size="12" font-weight="400" text-anchor="start">reference map: when to read each</text>
+<path d="M 270,330 L 290,330 L 290,690 L 682,690" fill="none" stroke="var(--color-tertiary-stroke)" stroke-width="1.6" marker-end="url(#a-tertiary)" stroke-dasharray="5,4"/>
+<text x="300" y="683" fill="var(--color-tertiary-stroke)" font-size="12" font-weight="400" text-anchor="start">reference map: when to read each</text>
 <path d="M 640,190 L 692,190" fill="none" stroke="var(--color-tertiary-stroke)" stroke-width="1.6" marker-end="url(#a-tertiary)"/>
 <path d="M 1060,300 L 1112,300" fill="none" stroke="var(--color-secondary-stroke)" stroke-width="1.6" marker-end="url(#a-secondary)"/>
 <path d="M 1320,640 L 1320,672" fill="none" stroke="var(--color-neutral-stroke)" stroke-width="1.6" marker-end="url(#a-neutral)"/>
 <text x="1330" y="660" fill="var(--color-neutral-stroke)" font-size="12" font-weight="400" text-anchor="start">read</text>
-<text x="30" y="42" fill="var(--text)" font-size="20" font-weight="700" text-anchor="start">agent-handoff v4.1.1: what loads, and when</text>
-<text x="30" y="66" fill="var(--text-muted)" font-size="12" font-weight="400" text-anchor="start">Three layers. A request loads SKILL.md, then one L2 file, then only the L3 files its steps name. Word counts are measured from the files.</text>
+<text x="30" y="42" fill="var(--text)" font-size="20" font-weight="700" text-anchor="start">agent-handoff v4.2.0: what loads, and when</text>
+<text x="30" y="66" fill="var(--text-muted)" font-size="12" font-weight="400" text-anchor="start">Three layers. A request loads SKILL.md, the driver file, one more L2 file, then only the L3 files its steps name. Word counts are measured from the files.</text>
 <rect x="30" y="100" width="240" height="64" rx="6" fill="var(--mask)"/>
 <rect x="30" y="100" width="240" height="64" rx="6" fill="var(--color-highlight-fill)" stroke="var(--color-highlight-stroke)" stroke-width="1.5"/>
-<text x="42" y="122" fill="var(--text)" font-size="14" font-weight="600" text-anchor="start">Claude Code</text>
+<text x="42" y="122" fill="var(--text)" font-size="14" font-weight="600" text-anchor="start">Claude Code or Codex</text>
 <text x="42" y="140" fill="var(--text-muted)" font-size="12" font-weight="400" text-anchor="start">listing: name + description</text>
 <rect x="30" y="220" width="240" height="130" rx="6" fill="var(--mask)"/>
 <rect x="30" y="220" width="240" height="130" rx="6" fill="var(--color-primary-fill)" stroke="var(--color-primary-stroke)" stroke-width="1.5"/>
@@ -37,35 +37,40 @@ text { font-family: 'JetBrains Mono', 'SF Mono', 'Cascadia Code', 'Noto Sans Mon
 <text x="42" y="460" fill="var(--text-muted)" font-size="12" font-weight="400" text-anchor="start">docs/ · tests/ · evals/</text>
 <text x="42" y="476" fill="var(--text-muted)" font-size="12" font-weight="400" text-anchor="start">test-prompts.json · README</text>
 <text x="42" y="492" fill="var(--text-muted)" font-size="12" font-weight="400" text-anchor="start">CHANGELOG · examples/</text>
-<rect x="310" y="90" width="340" height="504" rx="12" fill="none" stroke="var(--color-primary-stroke)" stroke-width="1.2" stroke-dasharray="8,4"/>
-<text x="324" y="112" fill="var(--color-primary-stroke)" font-size="13" font-weight="700" text-anchor="start">L2  references/  one file per command</text>
-<rect x="330" y="128" width="300" height="74" rx="6" fill="var(--mask)"/>
-<rect x="330" y="128" width="300" height="74" rx="6" fill="var(--color-primary-fill)" stroke="var(--color-primary-stroke)" stroke-width="1.5"/>
-<text x="342" y="150" fill="var(--text)" font-size="14" font-weight="600" text-anchor="start">delegation-flow.md</text>
-<text x="342" y="168" fill="var(--text-muted)" font-size="12" font-weight="400" text-anchor="start">/agent-handoff · resume · phases 0-5</text>
-<text x="342" y="184" fill="var(--text-muted)" font-size="12" font-weight="400" text-anchor="start">2,604 words</text>
-<rect x="330" y="214" width="300" height="74" rx="6" fill="var(--mask)"/>
-<rect x="330" y="214" width="300" height="74" rx="6" fill="var(--color-primary-fill)" stroke="var(--color-primary-stroke)" stroke-width="1.5"/>
-<text x="342" y="236" fill="var(--text)" font-size="14" font-weight="600" text-anchor="start">setup-wizard.md</text>
-<text x="342" y="254" fill="var(--text-muted)" font-size="12" font-weight="400" text-anchor="start">/agent-handoff config</text>
-<text x="342" y="270" fill="var(--text-muted)" font-size="12" font-weight="400" text-anchor="start">859 words</text>
-<rect x="330" y="300" width="300" height="74" rx="6" fill="var(--mask)"/>
-<rect x="330" y="300" width="300" height="74" rx="6" fill="var(--color-primary-fill)" stroke="var(--color-primary-stroke)" stroke-width="1.5"/>
-<text x="342" y="322" fill="var(--text)" font-size="14" font-weight="600" text-anchor="start">identity-tryout.md</text>
-<text x="342" y="340" fill="var(--text-muted)" font-size="12" font-weight="400" text-anchor="start">/agent-handoff tryout</text>
-<text x="342" y="356" fill="var(--text-muted)" font-size="12" font-weight="400" text-anchor="start">873 words</text>
-<rect x="330" y="386" width="300" height="90" rx="6" fill="var(--mask)"/>
-<rect x="330" y="386" width="300" height="90" rx="6" fill="var(--color-primary-fill)" stroke="var(--color-primary-stroke)" stroke-width="1.5"/>
-<text x="342" y="408" fill="var(--text)" font-size="14" font-weight="600" text-anchor="start">session-evidence.md</text>
-<text x="342" y="426" fill="var(--text-muted)" font-size="12" font-weight="400" text-anchor="start">transcript · cost-receipt</text>
-<text x="342" y="442" fill="var(--text-muted)" font-size="12" font-weight="400" text-anchor="start">visualise · migrate</text>
-<text x="342" y="458" fill="var(--text-muted)" font-size="12" font-weight="400" text-anchor="start">839 words</text>
-<rect x="330" y="488" width="300" height="90" rx="6" fill="var(--mask)"/>
-<rect x="330" y="488" width="300" height="90" rx="6" fill="var(--color-primary-fill)" stroke="var(--color-primary-stroke)" stroke-width="1.5"/>
-<text x="342" y="510" fill="var(--text)" font-size="14" font-weight="600" text-anchor="start">skill-change-gate.md</text>
-<text x="342" y="528" fill="var(--text-muted)" font-size="12" font-weight="400" text-anchor="start">improving the skill</text>
-<text x="342" y="544" fill="var(--text-muted)" font-size="12" font-weight="400" text-anchor="start">a substantial task</text>
-<text x="342" y="560" fill="var(--text-muted)" font-size="12" font-weight="400" text-anchor="start">313 words</text>
+<rect x="310" y="90" width="340" height="576" rx="12" fill="none" stroke="var(--color-primary-stroke)" stroke-width="1.2" stroke-dasharray="8,4"/>
+<text x="324" y="112" fill="var(--color-primary-stroke)" font-size="13" font-weight="700" text-anchor="start">L2  references/  driver file, then one per command</text>
+<rect x="330" y="128" width="300" height="60" rx="6" fill="var(--mask)"/>
+<rect x="330" y="128" width="300" height="60" rx="6" fill="var(--color-primary-fill)" stroke="var(--color-primary-stroke)" stroke-width="1.5"/>
+<text x="342" y="148" fill="var(--text)" font-size="14" font-weight="600" text-anchor="start">drivers/&lt;driver&gt;.md</text>
+<text x="342" y="164" fill="var(--text-muted)" font-size="12" font-weight="400" text-anchor="start">every trigger · the one that is driving</text>
+<text x="342" y="180" fill="var(--text-muted)" font-size="12" font-weight="400" text-anchor="start">claude 000 · codex 000 words</text>
+<rect x="330" y="200" width="300" height="74" rx="6" fill="var(--mask)"/>
+<rect x="330" y="200" width="300" height="74" rx="6" fill="var(--color-primary-fill)" stroke="var(--color-primary-stroke)" stroke-width="1.5"/>
+<text x="342" y="222" fill="var(--text)" font-size="14" font-weight="600" text-anchor="start">delegation-flow.md</text>
+<text x="342" y="240" fill="var(--text-muted)" font-size="12" font-weight="400" text-anchor="start">/agent-handoff · resume · phases 0-5</text>
+<text x="342" y="256" fill="var(--text-muted)" font-size="12" font-weight="400" text-anchor="start">2,604 words</text>
+<rect x="330" y="286" width="300" height="74" rx="6" fill="var(--mask)"/>
+<rect x="330" y="286" width="300" height="74" rx="6" fill="var(--color-primary-fill)" stroke="var(--color-primary-stroke)" stroke-width="1.5"/>
+<text x="342" y="308" fill="var(--text)" font-size="14" font-weight="600" text-anchor="start">setup-wizard.md</text>
+<text x="342" y="326" fill="var(--text-muted)" font-size="12" font-weight="400" text-anchor="start">/agent-handoff config</text>
+<text x="342" y="342" fill="var(--text-muted)" font-size="12" font-weight="400" text-anchor="start">859 words</text>
+<rect x="330" y="372" width="300" height="74" rx="6" fill="var(--mask)"/>
+<rect x="330" y="372" width="300" height="74" rx="6" fill="var(--color-primary-fill)" stroke="var(--color-primary-stroke)" stroke-width="1.5"/>
+<text x="342" y="394" fill="var(--text)" font-size="14" font-weight="600" text-anchor="start">identity-tryout.md</text>
+<text x="342" y="412" fill="var(--text-muted)" font-size="12" font-weight="400" text-anchor="start">/agent-handoff tryout</text>
+<text x="342" y="428" fill="var(--text-muted)" font-size="12" font-weight="400" text-anchor="start">873 words</text>
+<rect x="330" y="458" width="300" height="90" rx="6" fill="var(--mask)"/>
+<rect x="330" y="458" width="300" height="90" rx="6" fill="var(--color-primary-fill)" stroke="var(--color-primary-stroke)" stroke-width="1.5"/>
+<text x="342" y="480" fill="var(--text)" font-size="14" font-weight="600" text-anchor="start">session-evidence.md</text>
+<text x="342" y="498" fill="var(--text-muted)" font-size="12" font-weight="400" text-anchor="start">transcript · cost-receipt</text>
+<text x="342" y="514" fill="var(--text-muted)" font-size="12" font-weight="400" text-anchor="start">visualise · migrate</text>
+<text x="342" y="530" fill="var(--text-muted)" font-size="12" font-weight="400" text-anchor="start">839 words</text>
+<rect x="330" y="560" width="300" height="90" rx="6" fill="var(--mask)"/>
+<rect x="330" y="560" width="300" height="90" rx="6" fill="var(--color-primary-fill)" stroke="var(--color-primary-stroke)" stroke-width="1.5"/>
+<text x="342" y="582" fill="var(--text)" font-size="14" font-weight="600" text-anchor="start">skill-change-gate.md</text>
+<text x="342" y="600" fill="var(--text-muted)" font-size="12" font-weight="400" text-anchor="start">improving the skill</text>
+<text x="342" y="616" fill="var(--text-muted)" font-size="12" font-weight="400" text-anchor="start">a substantial task</text>
+<text x="342" y="632" fill="var(--text-muted)" font-size="12" font-weight="400" text-anchor="start">313 words</text>
 <rect x="690" y="90" width="380" height="814" rx="12" fill="none" stroke="var(--color-tertiary-stroke)" stroke-width="1.2" stroke-dasharray="8,4"/>
 <text x="704" y="112" fill="var(--color-tertiary-stroke)" font-size="13" font-weight="700" text-anchor="start">L3  references/  read at the step that names it</text>
 <rect x="710" y="128" width="340" height="88" rx="6" fill="var(--mask)"/>
@@ -156,13 +161,13 @@ text { font-family: 'JetBrains Mono', 'SF Mono', 'Cascadia Code', 'Noto Sans Mon
 <text x="1142" y="750" fill="var(--text-muted)" font-size="12" font-weight="400" text-anchor="start">setup-ui · transcript-viewer (.html)</text>
 <text x="1142" y="766" fill="var(--text-muted)" font-size="12" font-weight="400" text-anchor="start">cost-receipt · session-view (.html)</text>
 <text x="1142" y="782" fill="var(--text-muted)" font-size="12" font-weight="400" text-anchor="start">receipt-schema.json · verdict-schema.json</text>
-<text x="310" y="656" fill="var(--text)" font-size="14" font-weight="700" text-anchor="start">What a request loads</text>
-<text x="310" y="680" fill="var(--text)" font-size="12" font-weight="600" text-anchor="start">A delegated run on codex + claude</text>
-<text x="310" y="696" fill="var(--text-muted)" font-size="12" font-weight="400" text-anchor="start">6,417 words  (v3.12.0: 6,040)</text>
-<text x="310" y="722" fill="var(--text)" font-size="12" font-weight="600" text-anchor="start">/agent-handoff transcript</text>
-<text x="310" y="738" fill="var(--text-muted)" font-size="12" font-weight="400" text-anchor="start">1,883 words  (v3.12.0: 1,829)</text>
-<text x="310" y="764" fill="var(--text)" font-size="12" font-weight="600" text-anchor="start">/agent-handoff config</text>
-<text x="310" y="780" fill="var(--text-muted)" font-size="12" font-weight="400" text-anchor="start">2,703 words  (v3.12.0: 2,561)</text>
+<text x="310" y="728" fill="var(--text)" font-size="14" font-weight="700" text-anchor="start">What a request loads</text>
+<text x="310" y="752" fill="var(--text)" font-size="12" font-weight="600" text-anchor="start">A delegated run on codex + claude</text>
+<text x="310" y="768" fill="var(--text-muted)" font-size="12" font-weight="400" text-anchor="start">6,417 words  (v3.12.0: 6,040)</text>
+<text x="310" y="794" fill="var(--text)" font-size="12" font-weight="600" text-anchor="start">/agent-handoff transcript</text>
+<text x="310" y="810" fill="var(--text-muted)" font-size="12" font-weight="400" text-anchor="start">1,883 words  (v3.12.0: 1,829)</text>
+<text x="310" y="836" fill="var(--text)" font-size="12" font-weight="600" text-anchor="start">/agent-handoff config</text>
+<text x="310" y="852" fill="var(--text-muted)" font-size="12" font-weight="400" text-anchor="start">2,703 words  (v3.12.0: 2,561)</text>
 <text x="310" y="808" fill="var(--text-muted)" font-size="12" font-weight="400" text-anchor="start">Arbitration, e2e, artefact rows and PR</text>
 <text x="310" y="824" fill="var(--text-muted)" font-size="12" font-weight="400" text-anchor="start">delivery load only when a run reaches them.</text>
 <text x="30" y="944" fill="var(--text)" font-size="14" font-weight="700" text-anchor="start">Legend</text>
