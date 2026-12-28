@@ -15,13 +15,6 @@ set -euo pipefail
 # from init.model as context_window (null when unavailable or on other backends).
 # A job that ran at a size in millions holds its slug in this repo for that build.
 #
-# Inside Codex's sandbox, submit, resume, cancel and cleanup refuse before
-# reading an argument: a worker CLI started there inherits the sandbox and fails
-# to start or loses its session, so rerun the command with
-# sandbox_permissions=require_escalated. status, result and list keep working
-# there, and a signal the sandbox refuses (EPERM) still reads as alive, so a
-# live job is never reported FAILED.
-#
 # Job directory layout:
 #   prompt.md    the exact prompt sent to the worker CLI
 #   run.sh       the command actually executed (audit trail)
@@ -1789,7 +1782,7 @@ case "$COMMAND" in
     # start there, and the other two lose the session a fix round needs.
     # CODEX_SANDBOX_NETWORK_DISABLED is deliberately not tested: it stays set
     # in an escalated shell, so testing it would refuse every submit for a user
-    # on Codex's default network-off config (R2).
+    # on Codex's default network-off config.
     [ -z "${CODEX_SANDBOX:-}" ] || die "$COMMAND cannot run inside the Codex sandbox: a worker CLI would inherit it and fail to start or lose its session. Run the same command again with sandbox_permissions=require_escalated. No job was created or changed."
     ;;
 esac
