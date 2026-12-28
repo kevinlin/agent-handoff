@@ -102,6 +102,10 @@ def make_env(root: Path, codex_body: str, claude_body: str | None = None) -> dic
 
     env = os.environ.copy()
     env.pop("HANDOFF_CLAUDE_PERMISSION_MODE", None)
+    # The suite must pass inside a sandboxed Codex worker too, where submit
+    # would refuse: nothing here is meant to run under Codex's sandbox.
+    for name in ("CODEX_SANDBOX", "CODEX_SANDBOX_NETWORK_DISABLED"):
+        env.pop(name, None)
     # A developer's own Cursor settings must never reach a test: they decide which
     # cli-config.json the max-mode helper reads and rewrites.
     for name in ("CURSOR_CONFIG_DIR", "CURSOR_AUTH_TOKEN", "CURSOR_API_KEY"):
@@ -3180,6 +3184,254 @@ class AntigravityWorktreeTests(BackendLifecycle, unittest.TestCase):
                 self.assertIsNone(payload["context_lost"])
                 self.assertNotIn("context_lost", self.status_text(job_id))
                 self.assertNotIn("context_lost", self.result_text(job_id))
+
+
+class CodexSandboxTests(unittest.TestCase):
+    """The job runner under Codex's seatbelt sandbox (R1, R2, R3).
+
+    A worker CLI started inside the sandbox inherits it, and three of the five
+    cannot start there at all. A live job also reads as FAILED from inside,
+    because the sandbox answers a signal to a process outside it with EPERM.
+    """
+
+    REFUSED = ("submit", "resume", "cancel", "cleanup")
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.repo = self.root / "repo"
+        self.repo.mkdir()
+        self.git("init", "--quiet", "--initial-branch", "main")
+        self.git("config", "user.email", "t@t")
+        self.git("config", "user.name", "t")
+        (self.repo / ".gitignore").write_text(".handoff/\n", encoding="utf-8")
+        (self.repo / "tracked.txt").write_text("tracked\n", encoding="utf-8")
+        self.git("add", "-A")
+        self.git("commit", "--quiet", "-m", "init")
+        self.prompt = self.root / "prompt.md"
+        self.prompt.write_text("test prompt\n", encoding="utf-8")
+        # Exits immediately, so a launched job settles without doing work.
+        self.env = make_env(self.root, "exit 0\n")
+        self.addCleanup(self.await_jobs)
+
+    def await_jobs(self):
+        # Only launched jobs have a run.sh; the pid fixtures are written by hand
+        # and would otherwise each wait out settle()'s timeout.
+        for job in (self.repo / ".handoff" / "jobs").glob("job-*"):
+            if (job / "run.sh").is_file():
+                settle(job)
+
+    def delegate(self, *arguments: str):
+        return run_delegate(self.env, *arguments)
+
+    def git(self, *arguments: str) -> str:
+        return subprocess.run(
+            ["git", "-C", str(self.repo), *arguments],
+            check=True, capture_output=True, text=True,
+        ).stdout.strip()
+
+    def submit(self, *arguments: str):
+        result = self.delegate(
+            "submit", "--repo", str(self.repo), "--prompt-file", str(self.prompt), *arguments
+        )
+        self.assertEqual(0, result.returncode, result.stderr)
+        return result.stdout.strip()
+
+    def jobs(self) -> list[Path]:
+        base = self.repo / ".handoff" / "jobs"
+        return sorted(path for path in base.glob("job-*")) if base.is_dir() else []
+
+    def finish(self, job_id: str) -> Path:
+        job = self.repo / ".handoff" / "jobs" / job_id
+        self.assertTrue(settle(job), "fake worker never exited")
+        return job
+
+    def assert_refused(self, result, command: str):
+        """The exact message, and nothing created or changed by the attempt."""
+
+        self.assertEqual(1, result.returncode, result.stdout)
+        self.assertEqual(
+            f"ERROR: {command} cannot run inside the Codex sandbox: a worker CLI would "
+            "inherit it and fail to start or lose its session. Run the same command again "
+            "with sandbox_permissions=require_escalated. No job was created or changed.",
+            result.stderr.strip(),
+        )
+        self.assertEqual("", result.stdout)
+
+    def test_submit_resume_cancel_and_cleanup_refuse_before_reading_arguments(self):
+        """The check runs at dispatch, so not even a bad argument is read.
+
+        Nothing is created by any attempt: no job directory, no worktree, and no
+        change to the repo's own working tree.
+        """
+
+        self.env["CODEX_SANDBOX"] = "seatbelt"
+        for command in self.REFUSED:
+            with self.subTest(command=command):
+                result = self.delegate(
+                    command, "--worktree", "e2e/refused", "--bogus-argument",
+                    "--repo", str(self.repo), "--prompt-file", str(self.prompt),
+                )
+                self.assert_refused(result, command)
+                self.assertEqual([], self.jobs())
+                self.assertFalse((self.repo / ".handoff" / "worktrees").exists())
+                self.assertEqual("", self.git("status", "--porcelain"))
+                self.assertNotIn("e2e/refused", self.git("branch", "--list"))
+
+    def test_the_refusal_leaves_a_created_job_untouched(self):
+        """A job that exists is not cancelled, cleaned or resumed from the sandbox."""
+
+        job_id = self.submit("--worktree", "e2e/kept")
+        job = self.finish(job_id)
+        before = self.git("status", "--porcelain")
+        self.env["CODEX_SANDBOX"] = "seatbelt"
+        for command in self.REFUSED:
+            with self.subTest(command=command):
+                result = self.delegate(
+                    command, job_id, "--repo", str(self.repo),
+                    "--prompt-file", str(self.prompt),
+                )
+                self.assert_refused(result, command)
+                self.assertFalse((job / "cancelled").exists())
+                self.assertTrue((self.repo / ".handoff" / "worktrees" / job_id).is_dir())
+                self.assertEqual([job], self.jobs())
+                self.assertEqual(before, self.git("status", "--porcelain"))
+
+    def test_status_result_and_list_still_work_inside_the_sandbox(self):
+        job_id = self.submit()
+        self.finish(job_id)
+        self.env["CODEX_SANDBOX"] = "seatbelt"
+        status = self.delegate("status", job_id, "--repo", str(self.repo))
+        self.assertEqual(0, status.returncode, status.stderr)
+        self.assertIn("state: DONE", status.stdout)
+        result = self.delegate("result", job_id, "--repo", str(self.repo))
+        self.assertEqual(0, result.returncode, result.stderr)
+        listed = self.delegate("list", "--repo", str(self.repo))
+        self.assertEqual(0, listed.returncode, listed.stderr)
+        self.assertIn(job_id, listed.stdout)
+
+    def test_the_network_flag_alone_never_refuses_a_submit(self):
+        """R2: an escalated shell keeps CODEX_SANDBOX_NETWORK_DISABLED=1.
+
+        Testing it would refuse every submit for a user on Codex's default
+        network-off config.
+        """
+
+        self.env["CODEX_SANDBOX_NETWORK_DISABLED"] = "1"
+        self.assertEqual(0, self.delegate(
+            "submit", "--repo", str(self.repo), "--prompt-file", str(self.prompt), "--dry-run"
+        ).returncode)
+
+    def write_pid(self, job_id: str, value: str) -> Path:
+        job = self.repo / ".handoff" / "jobs" / job_id
+        job.mkdir(parents=True, exist_ok=True)
+        (job / "meta").write_text("backend=codex\n", encoding="utf-8")
+        (job / "pid").write_text(value, encoding="utf-8")
+        return job
+
+    def state_of(self, job_id: str) -> str:
+        result = self.delegate("status", job_id, "--repo", str(self.repo))
+        return next(
+            line.split(": ", 1)[1] for line in result.stdout.splitlines()
+            if line.startswith("state: ")
+        )
+
+    def test_a_pid_the_sandbox_cannot_signal_reads_as_running(self):
+        """R3: EPERM is alive. pid 1 answers EPERM to a normal user on any machine.
+
+        Root can signal pid 1, so the portable fixture needs a non-root caller.
+        """
+
+        if os.geteuid() == 0:
+            self.skipTest("root can signal pid 1, so it is not an EPERM fixture")
+        self.write_pid("job-permission", "1\n")
+        self.assertEqual("RUNNING", self.state_of("job-permission"))
+
+    def test_a_pid_that_is_empty_zero_not_a_number_or_ended_reads_as_failed(self):
+        """A pid of 0 would signal the caller's own process group and succeed."""
+
+        dead = subprocess.Popen(["true"])
+        dead.wait()
+        for name, value in (
+            ("job-empty", ""),
+            ("job-zero", "0\n"),
+            ("job-text", "x\n"),
+            ("job-ended", f"{dead.pid}\n"),
+        ):
+            with self.subTest(pid=value):
+                self.write_pid(name, value)
+                self.assertEqual("FAILED", self.state_of(name))
+
+    def test_a_job_that_writes_its_exit_code_while_the_pid_is_probed_reads_as_done(self):
+        """job_state reads exit_code, then the pid. The worker can exit between them.
+
+        The liveness probe is a real subprocess, so a `python3` shim stands in
+        for it: the worker writes its exit code and exits while the probe runs,
+        the pid then reads dead, and only the second read of exit_code shows the
+        job finished.
+        """
+
+        dead = subprocess.Popen(["true"])
+        dead.wait()
+        job = self.write_pid("job-race", f"{dead.pid}\n")
+        shim = self.root / "shim"
+        write_fake(
+            shim / "python3",
+            f"printf '0' >{shlex.quote(str(job / 'exit_code'))}\n"
+            "exit 1\n",
+        )
+        self.env["PATH"] = f"{shim}:{self.env['PATH']}"
+        self.assertEqual("DONE", self.state_of("job-race"))
+
+    def test_status_and_result_work_on_a_job_directory_the_caller_cannot_write(self):
+        """extract_session_id caches the id it reads; the cache write can fail.
+
+        Under `set -euo pipefail` a refused write turned a good read into a
+        failure, so status and result broke on a read-only job directory.
+        """
+
+        job_id = self.submit()
+        job = self.finish(job_id)
+        (job / "log.jsonl").write_text(
+            '{"type":"thread.started","thread_id":"sess-ro"}\n', encoding="utf-8"
+        )
+        (job / "session_id").unlink(missing_ok=True)
+        job.chmod(0o555)
+        self.addCleanup(job.chmod, 0o755)
+        status = self.delegate("status", job_id, "--repo", str(self.repo))
+        self.assertEqual(0, status.returncode, status.stderr)
+        self.assertIn("state: DONE", status.stdout)
+        result = self.delegate("result", job_id, "--repo", str(self.repo), "--json")
+        self.assertEqual(0, result.returncode, result.stderr)
+        # A traceback here is the refused cache write escaping, not a bad log.
+        self.assertEqual("", result.stderr)
+        self.assertIn("agent_message", json.loads(result.stdout))
+
+    def test_an_antigravity_status_reads_the_id_of_a_read_only_job_directory(self):
+        """The antigravity branch reads the log id again, for context_lost.
+
+        The id it asked for differs from the one the log names, so a read that
+        cannot print its answer is a missing `context_lost` line, not a silent
+        pass.
+        """
+
+        job_id = self.submit("--backend", "antigravity", "--effort", "model",
+                             "--model", "gemini-3.8-flash-low")
+        job = self.finish(job_id)
+        (job / "log.jsonl").write_text(
+            json.dumps({"event": "init", "conversation_id": "agy-ro"}) + "\n", encoding="utf-8"
+        )
+        (job / "session_id").unlink(missing_ok=True)
+        meta = job / "meta"
+        meta.write_text(meta.read_text(encoding="utf-8") + "resumed_session=agy-asked\n",
+                        encoding="utf-8")
+        job.chmod(0o555)
+        self.addCleanup(job.chmod, 0o755)
+        status = self.delegate("status", job_id, "--repo", str(self.repo))
+        self.assertEqual(0, status.returncode, status.stderr)
+        self.assertIn("state: DONE", status.stdout)
+        self.assertIn("context_lost: true", status.stdout)
 
 
 if __name__ == "__main__":

@@ -60,6 +60,10 @@ class SetupTests(unittest.TestCase):
         # A developer shell may export it. These suites copy os.environ, and a real agy must
         # never be reached: the fakes below are found on PATH instead.
         self.env.pop("HANDOFF_ANTIGRAVITY_BIN", None)
+        # Smoke calls `delegate-job.sh submit --dry-run`, which refuses inside
+        # Codex's sandbox. The suite also runs inside one, as a Codex worker.
+        for name in ("CODEX_SANDBOX", "CODEX_SANDBOX_NETWORK_DISABLED"):
+            self.env.pop(name, None)
         # Nor may a developer's Cursor login or config: they decide the token, the model
         # API call and which cli-config.json smoke rewrites.
         cursor_support.drop_cursor_env(self.env)

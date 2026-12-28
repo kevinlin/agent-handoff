@@ -48,4 +48,6 @@ jobs:
           git diff --exit-code -- examples/showcase-cost-ledger.json
 
       - name: Install dry run
-        run: bash install.sh --dry-run
+        run: |
+          bash install.sh --dry-run
+          bash install.sh --codex --dry-run

@@ -7,13 +7,15 @@ Agent Handoff installer
 
 Usage:
   bash install.sh [--dry-run]
+  bash install.sh --codex [--dry-run]
   bash install.sh --status
   bash install.sh --config [handoff-setup-ui.py args...]
   bash install.sh --config-cli [handoff-setup.py args...]
 
-Installs to ~/.claude/skills/agent-handoff.
+Installs to ~/.claude/skills/agent-handoff, or with --codex to
+~/.agents/skills/agent-handoff, the directory Codex reads skills from.
 
---status compares the installed copy's .install-meta commit against this
+--status compares each installed copy's .install-meta commit against this
 repository's HEAD so a stale copy is visible before it causes confusion.
 
 --config opens the localhost-only single-page setup UI; any extra arguments
@@ -23,13 +25,19 @@ USAGE
 
 DRY_RUN="false"
 STATUS="false"
+CODEX="false"
 BACKUP_KEEP=3
-DEST="$HOME/.claude/skills/agent-handoff"
+CLAUDE_DEST="$HOME/.claude/skills/agent-handoff"
+CODEX_DEST="$HOME/.agents/skills/agent-handoff"
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --dry-run)
       DRY_RUN="true"
+      shift
+      ;;
+    --codex)
+      CODEX="true"
       shift
       ;;
     --status)
@@ -56,6 +64,12 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 
+if [ "$CODEX" = "true" ]; then
+  DEST="$CODEX_DEST"
+else
+  DEST="$CLAUDE_DEST"
+fi
+
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 if [ ! -f "$ROOT/SKILL.md" ]; then
   echo "ERROR: install.sh must run from the agent-handoff repository." >&2
@@ -77,22 +91,31 @@ write_install_meta() {
   } >"$1"
 }
 
-if [ "$STATUS" = "true" ]; then
-  head_commit="$(source_commit)"
-  echo "repo HEAD: $head_commit"
-  meta="$DEST/.install-meta"
-  if [ ! -d "$DEST" ]; then
-    echo "MISSING  $DEST"
+status_line() {
+  # One line per location: the two are reported whether or not the flag was given.
+  local dest="$1"
+  local head_commit="$2"
+  local installed_commit=""
+  local meta="$dest/.install-meta"
+  if [ ! -d "$dest" ]; then
+    echo "MISSING  $dest"
   elif [ ! -f "$meta" ]; then
-    echo "UNKNOWN  $DEST (no install meta)"
+    echo "UNKNOWN  $dest (no install meta)"
   else
     installed_commit="$(sed -n 's/^source_commit=//p' "$meta")"
     if [ "$installed_commit" = "$head_commit" ]; then
-      echo "CURRENT  $DEST ($installed_commit)"
+      echo "CURRENT  $dest ($installed_commit)"
     else
-      echo "STALE    $DEST (installed $installed_commit, repo at $head_commit)"
+      echo "STALE    $dest (installed $installed_commit, repo at $head_commit)"
     fi
   fi
+}
+
+if [ "$STATUS" = "true" ]; then
+  head_commit="$(source_commit)"
+  echo "repo HEAD: $head_commit"
+  status_line "$CLAUDE_DEST" "$head_commit"
+  status_line "$CODEX_DEST" "$head_commit"
   exit 0
 fi
 
@@ -139,4 +162,8 @@ fi
 mkdir -p "$DEST"
 copy_payload "$DEST"
 
-echo "Done. Try: hand the mechanical parts off to Codex in the background, then full-review."
+if [ "$CODEX" = "true" ]; then
+  echo "Done. In Codex, try: \$agent-handoff config"
+else
+  echo "Done. Try: hand the mechanical parts off to Codex in the background, then full-review."
+fi
