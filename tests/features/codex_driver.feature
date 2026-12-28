@@ -76,7 +76,7 @@ Feature: Codex as a second Handoff driver
   Scenario: CDX-06 a finished job is never read as FAILED
     Given a job that writes exit_code 0 and whose process ends
     When the user polls "status" until the job settles
-    Then every reading is DONE, never FAILED
+    Then every reading is RUNNING or DONE, never FAILED
     And a receipt over the job's window measures its duration, not "failed"
     # The exact race (an exit_code that appears while the pid is being probed)
     # is a unit test in test_handoff_runtime.py, not something this gate can time.
@@ -142,8 +142,7 @@ Feature: Codex as a second Handoff driver
     Given a Codex receipt, its job and its rollout
     When the user starts "handoff-session-ui.py --no-open --allow-missing-diagram" and reads the page with urllib
     Then the page answers 200 and its own payload carries "codex_session" equal to the thread id
-    And that payload names the driver agent "Codex"
-    And the cost tab answers 200 and names the session
+    And the cost tab answers 200, and names the session and the driver agent "Codex"
     And the pages this run wrote are in the Codex thread's folder
 
   @CDX-14

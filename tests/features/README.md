@@ -56,10 +56,10 @@ person should confirm it is readable, and that the cost tab opens.
    python3 scripts/handoff-session-ui.py --repo <repo> --allow-missing-diagram
    ```
 
-3. Open the printed URL. Expected: the driver section names **Codex**, the
-   session is the Codex thread id, the job table lists every job the receipt
-   indexes, and no job reads `failed` that finished with exit code `0`.
-4. Open the cost receipt tab. Expected: it renders, the driver row reads
+3. Open the printed URL. Expected: Session facts shows `codex_session` with the
+   Codex thread id, the job table lists every job the receipt indexes, and no job reads `failed` that finished with exit code `0`.
+4. Open the cost receipt tab. Expected: the driver section names **Codex**, and
+   the driver row reads
    `measured` (or `compressed` with its note, if the rollout is `.jsonl.zst`
    and `zstd` is not on `PATH`), and the counters match the rollout's
    `token_usage_record` lines inside the run's interval.
