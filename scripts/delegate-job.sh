@@ -1082,7 +1082,12 @@ write_run_script() {
       [ "$PERMISSION_MODE" = "allow-all" ] && args="$args --dangerously-bypass-approvals-and-sandbox"
       printf '"$CODEX_BIN" exec "$PROMPT" %s >"$JOB/log.jsonl" 2>"$JOB/stderr.log" </dev/null\n' "$args"
     fi
-    echo 'echo $? >"$JOB/exit_code"'
+    echo 'code=$?'
+    # Publish in one rename: `>"$JOB/exit_code"` creates the file empty and fills
+    # it after, and a reader in that gap finds it, reads nothing, and calls a
+    # healthy job FAILED. The temporary name sits in the job directory, so the
+    # rename stays on one filesystem and is atomic.
+    echo 'printf "%s\n" "$code" >"$JOB/exit_code.tmp" && mv "$JOB/exit_code.tmp" "$JOB/exit_code"'
   } >"$job/run.sh"
   chmod +x "$job/run.sh"
 }
@@ -1435,7 +1440,11 @@ cmd_result() {
 
   BACKEND="$(meta_value backend)"
   BACKEND="${BACKEND:-codex}"
-  extract_session_id "$BACKEND" >/dev/null || true
+  # The printed id, not the cache: the cache write is best-effort, so on a job
+  # directory the caller cannot write, the file holds nothing and the id exists
+  # only in this output.
+  local SESSION_ID
+  SESSION_ID="$(extract_session_id "$BACKEND")"
 
   # stderr.log and the id the round asked for are inputs of the antigravity branch
   # only: a print timeout leaves nothing but a stderr line, and a lost session is
@@ -1449,7 +1458,7 @@ import json, sys
 # terminal event is `type: "result"`, the same type name Claude's stream-json
 # uses with a completely different payload. Cursor shares system, assistant,
 # user, and result type names with Claude, so the parser needs the backend.
-log_path, sid_path, as_json = sys.argv[1], sys.argv[2], sys.argv[3] == "true"
+log_path, session_id, as_json = sys.argv[1], sys.argv[2], sys.argv[3] == "true"
 backend = sys.argv[4]
 stderr_path, resumed_session = sys.argv[5], sys.argv[6]
 messages, commands, reasoning, usage, denied = [], [], [], {}, []
@@ -1605,10 +1614,9 @@ except FileNotFoundError:
     print("ERROR: no log.jsonl for this job", file=sys.stderr)
     sys.exit(1)
 
-try:
-    session_id = open(sid_path, encoding="utf-8").read().strip()
-except FileNotFoundError:
-    session_id = ""
+# The id the caller read out of the log, never the cache file: the cache write is
+# best-effort, so on a job directory the caller cannot write it holds nothing.
+session_id = sys.argv[2].strip()
 
 if backend == "antigravity":
     if agent_steps:
@@ -1691,7 +1699,7 @@ else:
     print("--- agent message ---")
     print(messages[-1] if messages else "(no agent_message found — check stderr.log)")
 PY
-  } | python3 - "$JOB/log.jsonl" "$JOB/session_id" "$AS_JSON" "$BACKEND" "$JOB/stderr.log" "$(meta_value resumed_session)"
+  } | python3 - "$JOB/log.jsonl" "$SESSION_ID" "$AS_JSON" "$BACKEND" "$JOB/stderr.log" "$(meta_value resumed_session)"
 }
 
 cmd_cancel() {

@@ -3406,7 +3406,13 @@ class CodexSandboxTests(unittest.TestCase):
         self.assertEqual(0, result.returncode, result.stderr)
         # A traceback here is the refused cache write escaping, not a bad log.
         self.assertEqual("", result.stderr)
-        self.assertIn("agent_message", json.loads(result.stdout))
+        payload = json.loads(result.stdout)
+        self.assertIn("agent_message", payload)
+        # The cache could not be written, so the id has to come from the read.
+        self.assertEqual("sess-ro", payload["session_id"])
+        text = self.delegate("result", job_id, "--repo", str(self.repo))
+        self.assertEqual(0, text.returncode, text.stderr)
+        self.assertIn("session_id: sess-ro", text.stdout)
 
     def test_an_antigravity_status_reads_the_id_of_a_read_only_job_directory(self):
         """The antigravity branch reads the log id again, for context_lost.
@@ -3432,6 +3438,87 @@ class CodexSandboxTests(unittest.TestCase):
         self.assertEqual(0, status.returncode, status.stderr)
         self.assertIn("state: DONE", status.stdout)
         self.assertIn("context_lost: true", status.stdout)
+
+
+class ExitCodePublishTests(unittest.TestCase):
+    """run.sh must never let a reader see an exit_code file that is still empty.
+
+    `echo $? >"$JOB/exit_code"` creates the file and writes to it afterwards, so
+    a reader in that gap finds the file, reads nothing, and calls a healthy job
+    FAILED. The code has to appear complete, in one rename.
+    """
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.repo = self.root / "repo"
+        self.repo.mkdir()
+        self.prompt = self.root / "prompt.md"
+        self.prompt.write_text("test prompt\n", encoding="utf-8")
+        self.env = make_env(self.root, "exit 0\n")
+        self.addCleanup(self.await_jobs)
+
+    def await_jobs(self):
+        for job in (self.repo / ".handoff" / "jobs").glob("job-*"):
+            if (job / "run.sh").is_file():
+                settle(job)
+
+    def job_dir(self, job_id: str) -> Path:
+        return self.repo / ".handoff" / "jobs" / job_id
+
+    def submit(self, *arguments: str) -> Path:
+        result = run_delegate(
+            self.env, "submit", "--repo", str(self.repo),
+            "--prompt-file", str(self.prompt), *arguments,
+        )
+        self.assertEqual(0, result.returncode, result.stderr)
+        return self.job_dir(result.stdout.strip())
+
+    def test_run_sh_publishes_the_exit_code_completely(self):
+        """A `mv` shim inspects the job directory at the moment of the rename.
+
+        Renaming the finished code into place is the only shape that passes: a
+        redirect creates `exit_code` empty and fills it after, and a reader then
+        finds an empty file and reads FAILED.
+        """
+
+        job = self.submit()
+        observed = self.root / "observed"
+        self.env["EXIT_CODE_OBSERVED"] = str(observed)
+        self.env["EXIT_CODE_JOB"] = str(job)
+        shim = self.root / "shim"
+        write_fake(shim / "mv", """
+# What a reader would see in the job directory as the code is published. Only a
+# rename of the job's own exit code is observed; every other call is passed on.
+last="${!#}"
+if [ "$last" = "$EXIT_CODE_JOB/exit_code" ]; then
+  if [ -f "$EXIT_CODE_JOB/exit_code" ]; then
+    printf 'present:%s\\n' "$(cat "$EXIT_CODE_JOB/exit_code")" >>"$EXIT_CODE_OBSERVED"
+  else
+    printf 'absent\\n' >>"$EXIT_CODE_OBSERVED"
+  fi
+fi
+exec /bin/mv "$@"
+""")
+        self.env["PATH"] = f"{shim}:{self.env['PATH']}"
+        # The submit's own launch writes the same file; let it settle first, so
+        # the only writer left is the direct run below.
+        self.assertTrue(settle(job), "the launched job never settled")
+        (job / "exit_code").unlink(missing_ok=True)
+        # Run the job's own run.sh, exactly as the launcher would.
+        run = subprocess.run(
+            ["bash", str(job / "run.sh")], cwd=str(self.repo), env=self.env,
+            text=True, capture_output=True, check=False,
+        )
+        self.assertEqual(0, run.returncode, run.stderr)
+        self.assertEqual("0", (job / "exit_code").read_text(encoding="utf-8").strip())
+        seen = observed.read_text(encoding="utf-8").splitlines() if observed.is_file() else []
+        self.assertTrue(seen, "run.sh published exit_code without renaming it into place")
+        # At the rename, exit_code must be absent: a file a reader can find then
+        # is either the empty one a redirect leaves or a half-written code.
+        self.assertEqual(["absent"], seen)
+        self.assertFalse((job / "exit_code.tmp").exists())
 
 
 if __name__ == "__main__":
