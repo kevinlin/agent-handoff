@@ -15,6 +15,13 @@ set -euo pipefail
 # from init.model as context_window (null when unavailable or on other backends).
 # A job that ran at a size in millions holds its slug in this repo for that build.
 #
+# Inside Codex's sandbox, submit, resume, cancel and cleanup refuse before
+# reading an argument: a worker CLI started there inherits the sandbox and fails
+# to start or loses its session, so rerun the command with
+# sandbox_permissions=require_escalated. status, result and list keep working
+# there, and a signal the sandbox refuses (EPERM) still reads as alive, so a
+# live job is never reported FAILED.
+#
 # Job directory layout:
 #   prompt.md    the exact prompt sent to the worker CLI
 #   run.sh       the command actually executed (audit trail)
@@ -203,6 +210,13 @@ A background job never prompts: unapproved actions deny. Claude default changes
 permission rules only, with no OS-level sandbox. Codex default inherits its
 config without a sandbox flag. Copilot default retains path and URL checks.
 permission_denied is advisory, not enforced; Codex denials are not counted.
+
+Inside Codex's sandbox, submit, resume, cancel and cleanup refuse before reading
+an argument, because a worker CLI started there inherits the sandbox and fails to
+start or loses its session; rerun the same command with
+sandbox_permissions=require_escalated. status, result and list keep working there,
+and a signal the sandbox refuses still reads as alive, so a live job never shows
+FAILED.
 
 Exit codes: status prints RUNNING/DONE/FAILED/CANCELLED; `status --wait`
 returns non-zero on timeout or failure so callers can branch on it.
@@ -568,14 +582,38 @@ meta_value() {
   sed -n "s/^$1=//p" "${2:-$JOB}/meta"
 }
 
+pid_alive() {
+  # A pid that is not a positive whole number is dead before any signal is
+  # sent: `kill -0 0` signals the caller's own process group and succeeds.
+  local pid="$1"
+  case "$pid" in
+    ''|*[!0-9]*) return 1 ;;
+  esac
+  [ "$pid" -gt 0 ] || return 1
+  kill -0 "$pid" 2>/dev/null && return 0
+  # Inside Codex's sandbox a signal to a process outside it fails with EPERM,
+  # which is alive, not dead. The Python twin already reads it that way, and it
+  # runs only here, so a normal status call costs no extra process.
+  python3 - "$SCRIPT_DIR" "$pid" <<'PY_PID'
+import sys
+sys.path.insert(0, sys.argv[1])
+from handoff_runtime import _pid_alive
+sys.exit(0 if _pid_alive(int(sys.argv[2])) else 1)
+PY_PID
+}
+
 job_state() {
   # Prints RUNNING | DONE | FAILED | CANCELLED for $JOB.
   if [ -f "$JOB/cancelled" ]; then
     echo "CANCELLED"
   elif [ -f "$JOB/exit_code" ]; then
     if [ "$(cat "$JOB/exit_code")" = "0" ]; then echo "DONE"; else echo "FAILED"; fi
-  elif [ -f "$JOB/pid" ] && kill -0 "$(cat "$JOB/pid")" 2>/dev/null; then
+  elif [ -f "$JOB/pid" ] && pid_alive "$(cat "$JOB/pid")"; then
     echo "RUNNING"
+  elif [ -f "$JOB/exit_code" ]; then
+    # Read again: a worker that wrote its code and exited between the reads
+    # above is finished, not dead without a code.
+    if [ "$(cat "$JOB/exit_code")" = "0" ]; then echo "DONE"; else echo "FAILED"; fi
   else
     # Worker died without writing exit_code (crash, reboot).
     echo "FAILED"
@@ -588,13 +626,16 @@ extract_session_id() {
   # reads it from the job's meta first.
   local backend="${1:-}"
   # A cache holding only whitespace is absent. An early read that finds no id
-  # yet prints an empty line, tee caches that newline, and a bare -s test would
-  # then return the empty value for good, whatever the log says afterwards.
+  # yet prints an empty line, the cache keeps that newline, and a bare -s test
+  # would then return the empty value for good, whatever the log says afterwards.
   if [ -s "$JOB/session_id" ] && grep -q '[^[:space:]]' "$JOB/session_id"; then
     cat "$JOB/session_id"
     return 0
   fi
-  python3 - "$JOB/log.jsonl" "$backend" <<'PY' | tee "$JOB/session_id"
+  # The cache write is best-effort: on a job directory the caller cannot write,
+  # a refused write would turn a good read into a failure, and status and result
+  # would break on it. The id always reaches stdout either way.
+  python3 - "$JOB/log.jsonl" "$backend" "$JOB/session_id" <<'PY'
 import json, sys
 sid = ""
 try:
@@ -630,6 +671,11 @@ try:
 except FileNotFoundError:
     pass
 print(sid)
+try:
+    with open(sys.argv[3], "w", encoding="utf-8") as cache:
+        cache.write(sid + "\n")
+except OSError:
+    pass
 PY
 }
 
@@ -1735,6 +1781,18 @@ WORKDIR="$REPO"
 BACKEND="codex"
 # Set only for a fresh copilot job, whose session id is assigned at submit.
 NEW_SESSION_ID=""
+
+case "$COMMAND" in
+  submit|resume|cancel|cleanup)
+    # Before any argument is read, so nothing is created or changed. A worker
+    # CLI started inside Codex's sandbox inherits it: three of the five cannot
+    # start there, and the other two lose the session a fix round needs.
+    # CODEX_SANDBOX_NETWORK_DISABLED is deliberately not tested: it stays set
+    # in an escalated shell, so testing it would refuse every submit for a user
+    # on Codex's default network-off config (R2).
+    [ -z "${CODEX_SANDBOX:-}" ] || die "$COMMAND cannot run inside the Codex sandbox: a worker CLI would inherit it and fail to start or lose its session. Run the same command again with sandbox_permissions=require_escalated. No job was created or changed."
+    ;;
+esac
 
 case "$COMMAND" in
   submit) cmd_submit "$@" ;;

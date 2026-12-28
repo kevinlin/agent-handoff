@@ -135,6 +135,10 @@ class SetupUITests(unittest.TestCase):
         self.env.pop("HANDOFF_CURSOR_BIN", None)
         self.env.pop("HANDOFF_COPILOT_BIN", None)
         self.env.pop("HANDOFF_ANTIGRAVITY_BIN", None)
+        # Smoke calls `delegate-job.sh submit --dry-run`, which refuses inside
+        # Codex's sandbox. The suite also runs inside one, as a Codex worker.
+        for name in ("CODEX_SANDBOX", "CODEX_SANDBOX_NETWORK_DISABLED"):
+            self.env.pop(name, None)
         # A developer's Cursor login and config never reach a test. The keychain read
         # and the model API are the two seams: nothing here runs `security` or opens a
         # connection, and a page that lists Cursor models reads a fake API.
