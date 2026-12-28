@@ -266,7 +266,7 @@ function render() {
   title.appendChild(el("p", "Handoff cost receipt", "subtitle"));
   title.appendChild(el("h1", "Measured, not estimated"));
   const meta = el("dl", null, "meta");
-  [["session", data.claude_session], ["run duration", data.duration]
+  [["session", data.codex_session || data.claude_session], ["run duration", data.duration]
   ].forEach(([k, v]) => { meta.appendChild(el("dt", k)); meta.appendChild(el("dd", v)); });
   meta.appendChild(el("dt", "interval"));
   const span = el("dd");
@@ -372,6 +372,7 @@ function render() {
   const driverHead = el("h2", "Driver session ");
   driverHead.appendChild(el("span", data.driver.state, "count"));
   driver.appendChild(driverHead);
+  driver.appendChild(el("p", `Driver: ${data.driver.agent || "not recorded"}.`, "note"));
   if (data.driver.note) driver.appendChild(el("p",
     data.driver.note.charAt(0).toUpperCase() + data.driver.note.slice(1) + ".", "note"));
   driver.appendChild(el("p", `Models: ${data.driver.models.join(", ") || "unknown"}. `

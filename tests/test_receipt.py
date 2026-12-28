@@ -21,6 +21,13 @@ assert SPEC.loader is not None
 sys.modules[SPEC.name] = validate_receipt
 SPEC.loader.exec_module(validate_receipt)
 
+MAKE_SCRIPT = ROOT / "scripts" / "make-receipt.py"
+MAKE_SPEC = importlib.util.spec_from_file_location("make_receipt", MAKE_SCRIPT)
+make_receipt = importlib.util.module_from_spec(MAKE_SPEC)
+assert MAKE_SPEC.loader is not None
+sys.modules[MAKE_SPEC.name] = make_receipt
+MAKE_SPEC.loader.exec_module(make_receipt)
+
 
 def fields(**overrides) -> dict:
     base = {
@@ -126,6 +133,41 @@ class ValidateReceiptTests(unittest.TestCase):
         import handoff_runtime
         self.assertIs(handoff_runtime.SESSION_ID, validate_receipt.SESSION_ID)
         self.assertEqual(r"[A-Za-z0-9][A-Za-z0-9._-]*", handoff_runtime.SESSION_ID.pattern)
+
+    def test_a_codex_session_is_accepted_against_a_none_claude_session(self):
+        self.assertEqual([], validate_receipt.validate(
+            fields(claude_session="none", codex_session="01a2bd3a-ef2b-7382-b9c6-f1142a5b82a2")))
+
+    def test_a_codex_session_of_none_or_an_unsafe_id_fails(self):
+        for value in ("none", "../x", "a/b", ".", "..", "-x", ".hidden", "a b", "a\\b"):
+            with self.subTest(value=value):
+                failures = validate_receipt.validate(
+                    fields(claude_session="none", codex_session=value))
+                self.assertEqual(1, len(failures), failures)
+                self.assertIn("codex_session", failures[0])
+                self.assertIn(repr(value), failures[0])
+
+    def test_both_session_fields_set_fails(self):
+        failures = validate_receipt.validate(fields(codex_session="thread-1"))
+        self.assertEqual(1, len(failures), failures)
+        self.assertIn("claude_session: none", failures[0])
+
+    def test_a_stored_v8_receipt_without_the_field_still_validates(self):
+        self.assertEqual([], validate_receipt.validate(fields()))
+        self.assertNotIn("codex_session", fields())
+
+    def test_the_schema_carries_codex_session_as_optional(self):
+        schema = json.loads((ROOT / "assets" / "receipt-schema.json").read_text(encoding="utf-8"))
+        self.assertNotIn("codex_session", schema["required"])
+        codex = schema["properties"]["codex_session"]
+        self.assertEqual("^(?!none$)[A-Za-z0-9][A-Za-z0-9._-]*$", codex["pattern"])
+        # The same grammar as the validator, minus the literal `none`.
+        for candidate in ("01a2bd3a-ef2b", "none", "../x", "a/b", ".", "-x", "a b"):
+            with self.subTest(candidate=candidate):
+                by_schema = re.search(codex["pattern"], candidate) is not None
+                by_validator = validate_receipt.validate(
+                    fields(claude_session="none", codex_session=candidate)) == []
+                self.assertEqual(by_schema, by_validator)
 
     def test_the_schema_pattern_accepts_exactly_what_the_validator_accepts(self):
         schema = json.loads((ROOT / "assets" / "receipt-schema.json").read_text(encoding="utf-8"))
@@ -283,6 +325,7 @@ NO_SESSION_ARGS = (
     "--scope", "project", "--config-source", "project", "--roles-used", "[]",
 )
 SESSION_ENV = "CLAUDE_CODE_SESSION_ID"
+CODEX_SESSION_ENV = "CODEX_THREAD_ID"
 
 
 class MakeReceiptTests(unittest.TestCase):
@@ -291,12 +334,17 @@ class MakeReceiptTests(unittest.TestCase):
         self.addCleanup(shutil.rmtree, repo)
         return Path(repo)
 
-    def run_make(self, *arguments, session_env: str | None = None):
+    def run_make(self, *arguments, session_env: str | None = None, codex_env: str | None = None):
         """Inside Claude Code the variable is set and in CI it is not, so every
-        run states it: removed unless `session_env` sets it (possibly to "")."""
-        env = {key: value for key, value in os.environ.items() if key != SESSION_ENV}
+        run states it: removed unless `session_env` sets it (possibly to "").
+        The Codex pair is dropped the same way: inside a Codex driver's shell
+        both are set, and the suite must give one answer there too."""
+        env = {key: value for key, value in os.environ.items()
+               if key not in (SESSION_ENV, CODEX_SESSION_ENV, "CODEX_SESSION_ID")}
         if session_env is not None:
             env[SESSION_ENV] = session_env
+        if codex_env is not None:
+            env[CODEX_SESSION_ENV] = codex_env
         return subprocess.run(
             [sys.executable, str(ROOT / "scripts" / "make-receipt.py"), *arguments],
             capture_output=True,
@@ -1034,6 +1082,114 @@ class MakeReceiptTests(unittest.TestCase):
                         self.assertEqual("none", emitted[field.replace("_jobs", "_job_durations")])
                 saved = sorted((repo / ".handoff" / "sessions").glob("*/receipt-*.md"))
                 self.assertEqual(1, len(saved), saved)
+
+    def make_with_both_sessions(self, repo: Path, *flags, claude_env=None, codex_env=None,
+                                 save: bool = False):
+        """Run the generator with both session flags left to `flags` and the two variables."""
+        started = datetime.now(timezone.utc)
+        self.write_job(repo, "job-a", started, None)
+        extra = () if save else ("--no-save",)
+        return self.run_make(
+            "--repo", str(repo), *NO_SESSION_ARGS, "--codex-jobs", "1", *flags,
+            "--started-at", stamp(started), *extra,
+            session_env=claude_env, codex_env=codex_env,
+        )
+
+    def test_every_row_of_the_session_flag_table(self):
+        """The table in plan_codex-driver.md, row by row, as the generator answers it."""
+        # (claude flag, codex flag, claude var, codex var) -> ("claude"|"codex"|"none", id) or a refusal
+        rows = [
+            (None, None, "sid-1", None, ("claude", "sid-1")),
+            (None, None, None, "thread-1", ("codex", "thread-1")),
+            (None, None, "sid-1", "thread-1", "refuse: both"),
+            (None, None, None, None, "refuse: neither"),
+            ("past-7", None, None, None, ("claude", "past-7")),
+            ("past-7", None, "sid-1", "thread-1", ("claude", "past-7")),
+            ("none", None, None, None, ("none", "none")),
+            ("none", None, "sid-1", None, "refuse: omit"),
+            ("none", None, None, "thread-1", "refuse: omit"),
+            (None, "thread-1", None, None, ("codex", "thread-1")),
+            (None, "thread-1", "sid-1", "thread-1", ("codex", "thread-1")),
+            (None, "none", None, None, "refuse: give an id"),
+            (None, "none", "sid-1", "thread-1", "refuse: give an id"),
+            ("sid-1", "thread-1", None, None, "refuse: at most one"),
+            ("sid-1", "thread-1", "sid-1", "thread-1", "refuse: at most one"),
+        ]
+        for claude_flag, codex_flag, claude_var, codex_var, expected in rows:
+            with self.subTest(claude=claude_flag, codex=codex_flag,
+                              claude_env=claude_var, codex_env=codex_var):
+                repo = self.temp_repo()
+                flags = []
+                if claude_flag is not None:
+                    flags += ["--claude-session", claude_flag]
+                if codex_flag is not None:
+                    flags += ["--codex-session", codex_flag]
+                made = self.make_with_both_sessions(repo, *flags, claude_env=claude_var,
+                                                    codex_env=codex_var, save=True)
+                if isinstance(expected, str):
+                    self.assertEqual(1, made.returncode, made.stderr)
+                    self.assertEqual("", made.stdout)
+                    self.assertFalse((repo / ".handoff" / "sessions").exists())
+                    if expected == "refuse: both":
+                        # Both ids and both flags, so the driver can see which to drop.
+                        for needle in ("sid-1", "thread-1", "--claude-session", "--codex-session"):
+                            self.assertIn(needle, made.stderr)
+                    elif expected == "refuse: omit":
+                        self.assertIn("Omit", made.stderr)
+                    elif expected == "refuse: give an id":
+                        self.assertIn("--codex-session", made.stderr)
+                    elif expected == "refuse: at most one":
+                        self.assertIn("at most one", made.stderr)
+                    else:
+                        self.assertIn("no Claude Code session id", made.stderr)
+                        self.assertIn("--codex-session <id>", made.stderr)
+                    continue
+                self.assertEqual(0, made.returncode, made.stderr)
+                emitted = validate_receipt.extract_block(made.stdout)
+                driver, session = expected
+                self.assertEqual(session, emitted.get("claude_session") if driver != "codex" else emitted.get("codex_session"))
+                if driver == "codex":
+                    self.assertEqual("none", emitted["claude_session"])
+                else:
+                    self.assertNotIn("codex_session", emitted)
+                self.assertEqual([], validate_receipt.validate(dict(emitted)))
+
+    def test_a_codex_receipt_names_the_thread_on_the_line_after_claude_session(self):
+        repo = self.temp_repo()
+        made = self.make_with_both_sessions(repo, codex_env="01a2bd3a-ef2b", save=True)
+        self.assertEqual(0, made.returncode, made.stderr)
+        block = made.stdout.splitlines()
+        at = block.index("claude_session: none")
+        self.assertEqual("codex_session: 01a2bd3a-ef2b", block[at + 1])
+        # A receipt that names a Claude session carries no codex_session line at all.
+        claude = self.make_with_both_sessions(self.temp_repo(), claude_env="sid-1")
+        self.assertNotIn("codex_session", claude.stdout)
+
+    def test_a_codex_receipt_saves_into_the_threads_folder(self):
+        repo = self.temp_repo()
+        made = self.make_with_both_sessions(repo, codex_env="thread-9", save=True)
+        self.assertEqual(0, made.returncode, made.stderr)
+        saved = sorted((repo / ".handoff" / "sessions").glob("*/receipt-*.md"))
+        self.assertEqual(1, len(saved), saved)
+        self.assertTrue(saved[0].parent.name.endswith("_thread-9"), saved[0])
+        self.assertEqual(0, subprocess.run(
+            [sys.executable, str(SCRIPT), str(saved[0])],
+            capture_output=True, text=True, check=False).returncode)
+
+    def test_the_claude_refusals_still_say_what_they_said(self):
+        """4.1.1's two refusals keep their text, with the Codex flag added to the first."""
+        repo = self.temp_repo()
+        made = self.make_with_both_sessions(repo, save=True)
+        self.assertEqual(1, made.returncode)
+        self.assertIn("FAIL no Claude Code session id: CLAUDE_CODE_SESSION_ID is not set",
+                      made.stderr)
+        self.assertIn("--codex-session <id>", made.stderr)
+        repo = self.temp_repo()
+        made = self.make_with_both_sessions(repo, "--claude-session", "none",
+                                            claude_env="env-session-1", save=True)
+        self.assertEqual(1, made.returncode)
+        self.assertIn("FAIL --claude-session none, but this shell runs inside Claude Code",
+                      made.stderr)
 
 
 if __name__ == "__main__":

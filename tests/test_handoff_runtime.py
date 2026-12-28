@@ -1,12 +1,16 @@
 from __future__ import annotations
 
 import sys
+import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
-from handoff_runtime import goal_job_ids, parse_goal  # noqa: E402
+from handoff_runtime import (  # noqa: E402
+    CODEX_SESSION_ENV, SESSION_ENV, _pid_alive, current_session, goal_job_ids, job_state,
+    parse_goal, receipt_session)
 
 TASKS = ("| id | task | jobId |\n| --- | --- | --- |\n"
          "| T1 | build | job-a |\n| T2 | review | job-b (af87197, merged efa24ae) |")
@@ -117,6 +121,104 @@ class GoalJobIdsTests(unittest.TestCase):
 
     def test_notes_and_goal_prose_never_count(self):
         self.assertEqual(set(), self.ids("## Goal\njob-a\n## Notes\njob-b"))
+
+
+class JobStateTests(unittest.TestCase):
+    """A live job is never read as dead, and a finished one is never FAILED."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.job = Path(self.temp.name)
+
+    def test_a_refused_signal_is_a_live_process(self):
+        # A sandboxed shell gets EPERM for a process outside it. That is a
+        # refusal to signal, not a missing process, so the job is RUNNING.
+        with patch("handoff_runtime.os.kill", side_effect=PermissionError(1, "not permitted")):
+            self.assertTrue(_pid_alive(4321))
+        (self.job / "pid").write_text("4321\n")
+        with patch("handoff_runtime.os.kill", side_effect=PermissionError(1, "not permitted")):
+            self.assertEqual("RUNNING", job_state(self.job))
+
+    def test_a_missing_process_is_dead(self):
+        with patch("handoff_runtime.os.kill", side_effect=ProcessLookupError(3, "no such process")):
+            self.assertFalse(_pid_alive(4321))
+        (self.job / "pid").write_text("4321\n")
+        with patch("handoff_runtime.os.kill", side_effect=ProcessLookupError(3, "no such process")):
+            self.assertEqual("FAILED", job_state(self.job))
+
+    def test_a_pid_below_one_names_no_process(self):
+        # os.kill(0, 0) signals this process group and a negative pid another
+        # group; neither names the worker whose pid was written.
+        for pid in (0, -1):
+            with self.subTest(pid=pid):
+                with patch("handoff_runtime.os.kill") as kill:
+                    self.assertFalse(_pid_alive(pid))
+                kill.assert_not_called()
+        for raw in ("0", "-1"):
+            with self.subTest(raw=raw):
+                (self.job / "pid").write_text(raw + "\n")
+                self.assertEqual("FAILED", job_state(self.job))
+
+    def test_an_exit_code_written_while_the_pid_is_probed_is_read(self):
+        # A worker that writes exit_code and exits between the two reads is
+        # DONE or FAILED by that code, never FAILED by the missing pid.
+        for code, expected in (("0", "DONE"), ("1", "FAILED")):
+            with self.subTest(code=code):
+                (self.job / "pid").write_text("4321\n")
+                (self.job / "exit_code").unlink(missing_ok=True)
+
+                def die(_pid, _signal):
+                    (self.job / "exit_code").write_text(code + "\n")
+                    raise ProcessLookupError(3, "no such process")
+
+                with patch("handoff_runtime.os.kill", side_effect=die):
+                    self.assertEqual(expected, job_state(self.job))
+
+
+class ReceiptSessionTests(unittest.TestCase):
+    """Which session a stored receipt names: one field, never both."""
+
+    def test_a_codex_session_wins_over_a_none_claude_session(self):
+        self.assertEqual(("codex", "thread-1"),
+                         receipt_session({"claude_session": "none", "codex_session": "thread-1"}))
+
+    def test_a_claude_session_is_named_when_no_codex_field_is_present(self):
+        self.assertEqual(("claude", "sid-1"), receipt_session({"claude_session": "sid-1"}))
+
+    def test_no_session_is_none(self):
+        self.assertEqual(("none", "none"), receipt_session({"claude_session": "none"}))
+        # A receipt from before the field existed carries no claude_session either.
+        self.assertEqual(("none", "none"), receipt_session({}))
+
+    def test_two_sessions_are_refused_rather_than_guessed(self):
+        with self.assertRaises(ValueError) as caught:
+            receipt_session({"claude_session": "sid-1", "codex_session": "thread-1"})
+        self.assertIn("sid-1", str(caught.exception))
+        self.assertIn("thread-1", str(caught.exception))
+
+
+class CurrentSessionTests(unittest.TestCase):
+    """The session this shell runs in, from the two variables that name one."""
+
+    def test_the_claude_variable_alone_is_a_claude_session(self):
+        self.assertEqual(("claude", "sid-1"), current_session({SESSION_ENV: "sid-1"}))
+
+    def test_the_codex_variable_alone_is_a_codex_session(self):
+        self.assertEqual(("codex", "thread-1"), current_session({CODEX_SESSION_ENV: "thread-1"}))
+
+    def test_both_variables_are_ambiguous_and_name_no_session(self):
+        # One agent started from the other's shell; a guess would file the run
+        # under the wrong session, so neither is used.
+        self.assertEqual(("none", "none"), current_session(
+            {SESSION_ENV: "sid-1", CODEX_SESSION_ENV: "thread-1"}))
+
+    def test_neither_variable_is_no_session(self):
+        self.assertEqual(("none", "none"), current_session({}))
+        self.assertEqual(("none", "none"), current_session({SESSION_ENV: "", CODEX_SESSION_ENV: ""}))
+
+    def test_the_codex_variable_is_the_thread_id(self):
+        self.assertEqual("CODEX_THREAD_ID", CODEX_SESSION_ENV)
 
 
 if __name__ == "__main__":

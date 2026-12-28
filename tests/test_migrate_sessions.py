@@ -153,7 +153,9 @@ class MigrationCase(unittest.TestCase):
     # --- running ---
 
     def env(self, session=None) -> dict:
-        env = {key: value for key, value in os.environ.items() if key != SESSION_ENV}
+        # The Codex pair goes too: a sandboxed Codex worker runs this suite.
+        env = {key: value for key, value in os.environ.items()
+               if key not in (SESSION_ENV, "CODEX_THREAD_ID", "CODEX_SESSION_ID")}
         if session:
             env[SESSION_ENV] = session
         return env
@@ -172,7 +174,8 @@ class MigrationCase(unittest.TestCase):
         """main() in this process, with the session variable set or removed."""
         out, err = io.StringIO(), io.StringIO()
         with unittest.mock.patch.dict(os.environ):
-            os.environ.pop(SESSION_ENV, None)
+            for name in (SESSION_ENV, "CODEX_THREAD_ID", "CODEX_SESSION_ID"):
+                os.environ.pop(name, None)
             if session:
                 os.environ[SESSION_ENV] = session
             with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):

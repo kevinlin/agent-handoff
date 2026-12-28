@@ -4,7 +4,7 @@
 Receipts written by hand drift in format and invite optimistic guesses.
 This tool builds the receipt from arguments, validates the result with
 scripts/validate-receipt.py logic before printing, and persists it under
-the target repo's .handoff/sessions/<date>_<claude_session>/ unless --no-save
+the target repo's .handoff/sessions/<date>_<session>/ unless --no-save
 says otherwise. The folder is looked up by session id: a session that already
 has one keeps it, and a new one takes the date of the receipt's own stamp.
 
@@ -19,20 +19,27 @@ writes both. --no-save writes neither file.
 
 Usage:
     python3 make-receipt.py --start --repo PATH        # Phase 0: stamp the start
-    python3 make-receipt.py --phase "final fix" [--claude-session ID] \
+    python3 make-receipt.py --phase "final fix" [--claude-session ID | --codex-session ID] \
         --checks "npm test; bash lint.sh" --codex-jobs 2 --cc-jobs 1 \
         --copilot-jobs 1 --cursor-jobs 1 --antigravity-jobs 1 \
         [--scope project] [--config-source project] [--roles-used '[]'] \
         [--anomalies none] [--started-at ISO8601] [--ended-at ISO8601] \
         [--no-save] [--repo PATH]
 
-The session id is read, not recalled: Claude Code sets CLAUDE_CODE_SESSION_ID in
-every Bash tool subprocess, so with --claude-session omitted the receipt records
-that value. An explicit id wins, which is how a past run's receipt is
-regenerated from another session. `--claude-session none` is for a run no Claude
-Code session drove, and is refused while the variable is set; an omitted flag
-with the variable unset is refused too. The id is part of the session folder's
-name, so it is checked as a path segment before anything is printed.
+The session id is read, not recalled. Claude Code sets CLAUDE_CODE_SESSION_ID in
+every Bash tool subprocess and Codex sets CODEX_THREAD_ID in its tool shell, so
+with both flags omitted the receipt records whichever one is set: a Claude Code
+run keeps `claude_session: <id>`, and a Codex run writes `claude_session: none`
+with `codex_session: <thread id>` on the next line. A receipt names at most one
+session. Both variables set is refused, naming both ids and both flags, because
+one agent was started from the other's shell and nothing here can tell which is
+driving. An explicit id wins, which is how a past run's receipt is regenerated
+from another session. `--claude-session none` is for a run no Claude Code
+session drove, and is refused while either variable is set; `--codex-session
+none` is refused outright, since a receipt with no Codex session simply omits
+the field. An omitted flag with neither variable set is refused too. The id is
+part of the session folder's name, so it is checked as a path segment before
+anything is printed.
 
 Tip: get --codex-jobs, --cc-jobs, --copilot-jobs, --cursor-jobs and
 --antigravity-jobs from the job directories under <repo>/.handoff/jobs/ instead
@@ -71,13 +78,14 @@ import sys
 import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Mapping
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 from handoff_runtime import (  # noqa: E402
-    SESSION_ENV, EvidencePathError, goal_job_ids, job_state, legacy_layout_note, parse_goal,
-    receipt_job_ids, session_path)
+    CODEX_SESSION_ENV, SESSION_ENV, EvidencePathError, goal_job_ids, job_state,
+    legacy_layout_note, parse_goal, receipt_job_ids, session_path)
 
 
 def load_validator():
@@ -234,30 +242,72 @@ def publish_atomically(path: Path, data: bytes) -> None:
         raise
 
 
-def resolve_session(flag: str | None, inside: str) -> tuple[str | None, str | None]:
-    """The session id to record, or the reason there is none: (id, failure).
+def resolve_session(claude_flag: str | None, codex_flag: str | None,
+                    env: Mapping[str, str]) -> tuple[tuple[str, str] | None, str | None]:
+    """The session to record and the driver it belongs to, or the reason there is none.
 
-    `inside` is CLAUDE_CODE_SESSION_ID, "" when unset or empty. `none` while it
-    is set is refused rather than corrected: a driver still typing it is
-    following prose that has since changed, and the value would file a Claude
-    Code run under `none` with no driver row. Any other explicit id wins, which
-    is what lets a past run be regenerated from another session.
+    `(("claude"|"codex"|"none", id), None)` on success, `(None, failure)` otherwise.
+    `env` is the process environment: CLAUDE_CODE_SESSION_ID names a Claude Code
+    session and CODEX_THREAD_ID a Codex thread.
+
+    The two variables are read only when neither flag is given, and a flag always
+    wins: an explicit id is what lets a past run's receipt be regenerated from
+    another session. Both variables set is refused rather than guessed -- one
+    agent was started from the other's shell, and a wrong guess would file the
+    run under the wrong session. `--claude-session none` while a session
+    variable is set is refused rather than corrected: a driver still typing it
+    is following prose that has since changed, and the value would file a run
+    under `none` with no driver row.
     """
-    if flag is None:
-        if inside:
-            return inside, None
+    claude_inside = env.get(SESSION_ENV) or ""
+    codex_inside = env.get(CODEX_SESSION_ENV) or ""
+
+    if claude_flag is not None and codex_flag is not None:
         return None, (
-            f"no Claude Code session id: {SESSION_ENV} is not set in this shell. "
-            "Pass --claude-session <id>, or --claude-session none for a run no "
-            "Claude Code session drove."
+            f"--claude-session {claude_flag} and --codex-session {codex_flag} were both "
+            "given, but a receipt names at most one session. Pass one of the two."
         )
-    if flag == "none" and inside:
+    if codex_flag is not None:
+        if codex_flag == "none":
+            return None, (
+                "--codex-session none, but a receipt either names a Codex thread or carries "
+                "no codex_session line at all. Pass --codex-session <id>, or omit the flag "
+                "for a run no Codex session drove."
+            )
+        return ("codex", codex_flag), None
+    if claude_flag is not None:
+        if claude_flag != "none":
+            return ("claude", claude_flag), None
+        if claude_inside:
+            return None, (
+                f"--claude-session none, but this shell runs inside Claude Code session {claude_inside}. "
+                "Omit --claude-session to record it. To regenerate a receipt for a run no "
+                f"Claude Code session drove, unset {SESSION_ENV} for that one command."
+            )
+        if codex_inside:
+            return None, (
+                f"--claude-session none, but this shell runs inside Codex thread {codex_inside}. "
+                "Omit --claude-session to record it. To regenerate a receipt for a run no "
+                f"Codex session drove, unset {CODEX_SESSION_ENV} for that one command."
+            )
+        return ("none", "none"), None
+    if claude_inside and codex_inside:
         return None, (
-            f"--claude-session none, but this shell runs inside Claude Code session {inside}. "
-            "Omit --claude-session to record it. To regenerate a receipt for a run no "
-            f"Claude Code session drove, unset {SESSION_ENV} for that one command."
+            f"both session variables are set: {SESSION_ENV}={claude_inside} and "
+            f"{CODEX_SESSION_ENV}={codex_inside}. Nothing here can tell which agent is "
+            "driving, and a wrong guess would file the run under the wrong session. "
+            "Pass --claude-session <id> or --codex-session <id>."
         )
-    return flag, None
+    if codex_inside:
+        return ("codex", codex_inside), None
+    if claude_inside:
+        return ("claude", claude_inside), None
+    return None, (
+        f"no Claude Code session id: {SESSION_ENV} is not set in this shell. "
+        "Pass --claude-session <id>, or --claude-session none for a run no "
+        "Claude Code session drove. For a Codex-driven run, pass --codex-session <id> "
+        f"(it would otherwise record ${CODEX_SESSION_ENV})."
+    )
 
 
 def main() -> int:
@@ -266,8 +316,14 @@ def main() -> int:
     parser.add_argument("--phase")
     parser.add_argument(
         "--claude-session",
-        help="Session id, or 'none' for a run no Claude Code session drove. Omit it to record "
-             f"${SESSION_ENV}; pass an id only to regenerate a past run's receipt.")
+        help="Session id, or 'none' for a run no Claude Code session drove. Omit both session "
+             f"flags to record ${SESSION_ENV} or ${CODEX_SESSION_ENV}, whichever is set; pass an "
+             "id only to regenerate a past run's receipt.")
+    parser.add_argument(
+        "--codex-session",
+        help="Codex thread id for a run Codex drove. Its receipt carries "
+             "'claude_session: none' and 'codex_session: <id>'. Omit it to record "
+             f"${CODEX_SESSION_ENV}. At most one of this and --claude-session may be given.")
     parser.add_argument("--checks")
     parser.add_argument("--anomalies", default="none")
     parser.add_argument("--codex-jobs", default="0", help="Number of codex-backed delegate-job.sh jobs including fix rounds.")
@@ -280,7 +336,7 @@ def main() -> int:
     parser.add_argument("--roles-used", default="none", help="'none' or a JSON array of {role, host, model, effort, verified}; host is the executing CLI.")
     parser.add_argument("--started-at", help="ISO 8601 session start, overriding the .handoff/session-start marker.")
     parser.add_argument("--ended-at", help="ISO 8601 receipt time, overriding the current clock; use it to regenerate a past run's receipt.")
-    parser.add_argument("--no-save", action="store_true", help="Print the receipt without writing it under <repo>/.handoff/sessions/<date>_<claude_session>/.")
+    parser.add_argument("--no-save", action="store_true", help="Print the receipt without writing it under <repo>/.handoff/sessions/<date>_<session>/.")
     parser.add_argument("--repo", default=".", help="Target repo holding .handoff/ (default: current directory).")
     args = parser.parse_args()
 
@@ -297,10 +353,11 @@ def main() -> int:
     if not (args.phase and args.checks):
         parser.error("--phase and --checks are required unless --start")
 
-    session_id, refusal = resolve_session(args.claude_session, os.environ.get(SESSION_ENV) or "")
+    session, refusal = resolve_session(args.claude_session, args.codex_session, os.environ)
     if refusal:
         print(f"FAIL {refusal}", file=sys.stderr)
         return 1
+    driver, session_id = session
     # Checked on the raw value before anything is printed: validate() strips,
     # so " abc" would pass it and still be a different folder name.
     try:
@@ -333,7 +390,10 @@ def main() -> int:
     durations = job_durations(args.repo, started, ended)
     fields = {
         "phase": args.phase,
-        "claude_session": session_id,
+        # A Codex-driven run writes `claude_session: none` and then its thread
+        # id on the next line. Any other receipt has no codex_session line.
+        "claude_session": "none" if driver == "codex" else session_id,
+        **({"codex_session": session_id} if driver == "codex" else {}),
         "duration": format_duration(elapsed),
         "checks": args.checks,
         "anomalies": args.anomalies,

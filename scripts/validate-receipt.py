@@ -10,6 +10,11 @@ Accepts either the text block format emitted at the end of a Handoff run:
 
 The field semantics are documented in assets/receipt-schema.json.
 
+A Codex-driven run writes `claude_session: none` and `codex_session: <thread id>`
+on the next line. `codex_session` is optional, must match the session grammar
+and must not be `none`, and requires `claude_session: none`; a receipt names at
+most one session.
+
 Usage:
     python3 scripts/validate-receipt.py <file-with-receipt-block>
     ... | python3 scripts/validate-receipt.py -
@@ -72,6 +77,11 @@ REQUIRED_FIELDS = [
     "receipt_schema_version",
 ]
 
+# Optional: written only by a Codex-driven run, which then carries
+# `claude_session: none`. Its own grammar, without the literal `none`: a
+# receipt either names a Codex thread or has no codex_session line at all.
+OPTIONAL_FIELDS = ("codex_session",)
+
 
 def extract_block(text: str) -> dict[str, str] | None:
     start = text.find(RECEIPT_HEADER)
@@ -124,7 +134,7 @@ def validate(fields: dict[str, object]) -> list[str]:
     for field in REQUIRED_FIELDS:
         if field not in fields or fields[field] in ("", None):
             failures.append(f"missing field: {field}")
-    unknown = set(fields) - set(REQUIRED_FIELDS)
+    unknown = set(fields) - set(REQUIRED_FIELDS) - set(OPTIONAL_FIELDS)
     if unknown:
         failures.append(f"unknown fields: {', '.join(sorted(str(f) for f in unknown))}")
     if failures:
@@ -181,6 +191,22 @@ def validate(fields: dict[str, object]) -> list[str]:
         failures.append(
             f"claude_session must be 'none' or an id matching {SESSION_ID.pattern}, got {session!r}"
         )
+
+    # At most one session field holds an id, and the Codex one requires
+    # `claude_session: none` beside it: every reader follows whichever it names.
+    if "codex_session" in fields:
+        codex = as_text("codex_session")
+        # `none` is not an id here: a receipt with no Codex session omits the line.
+        if codex == "none" or not SESSION_ID.fullmatch(codex):
+            failures.append(
+                f"codex_session must be an id matching {SESSION_ID.pattern} and not 'none', "
+                f"got {codex!r}"
+            )
+        if session != "none":
+            failures.append(
+                f"codex_session requires 'claude_session: none', got claude_session {session!r}; "
+                "a receipt names at most one session"
+            )
 
     return failures
 

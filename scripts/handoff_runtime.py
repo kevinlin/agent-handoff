@@ -49,6 +49,10 @@ def read_meta(job_dir: Path) -> Dict[str, str]:
 
 
 def _pid_alive(pid: int) -> bool:
+    # 0 signals a process group and a negative pid a group too, so neither
+    # names a worker: a pid below 1 is dead without asking the system.
+    if pid < 1:
+        return False
     try:
         os.kill(pid, 0)
     except (OSError, ProcessLookupError, PermissionError) as error:
@@ -69,6 +73,10 @@ def job_state(job_dir: Path) -> str:
         raw = pid_file.read_text(encoding="utf-8").strip()
         if raw.isdigit() and _pid_alive(int(raw)):
             return "RUNNING"
+        # The worker may have written exit_code and exited between the two
+        # reads. Read it once more before calling a finished job FAILED.
+        if exit_code.is_file():
+            return "DONE" if exit_code.read_text(encoding="utf-8").strip() == "0" else "FAILED"
     return "FAILED"
 
 
@@ -93,9 +101,47 @@ def inject(template: str, payload: dict) -> str:
 # The variable Claude Code sets in Bash, hook and MCP subprocesses.
 SESSION_ENV = "CLAUDE_CODE_SESSION_ID"
 
+# The variable Codex sets in its tool shell, holding the thread id. The rollout
+# that a Codex driver's cost row sums is named for it.
+CODEX_SESSION_ENV = "CODEX_THREAD_ID"
+
 # Used with fullmatch. The leading alphanumeric rules out ".", "..", hidden
 # names and a leading "-", so an id is always one ordinary path segment.
 SESSION_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+
+
+def current_session(env: Mapping[str, str]) -> tuple[str, str]:
+    """The session this shell runs in: `("claude", id)`, `("codex", id)` or `("none", "none")`.
+
+    One variable set names the driver. Both set means one agent was started from
+    the other's shell, and nothing here can tell which is driving, so neither is
+    used: a wrong guess would file the run under the wrong session.
+    """
+    claude = env.get(SESSION_ENV) or ""
+    codex = env.get(CODEX_SESSION_ENV) or ""
+    if bool(claude) == bool(codex):
+        return "none", "none"
+    return ("claude", claude) if claude else ("codex", codex)
+
+
+def receipt_session(fields: Mapping[str, str]) -> tuple[str, str]:
+    """The session a stored receipt names: `(driver, id)`, one field or neither.
+
+    `codex_session` is the optional field that a Codex-driven run writes with
+    `claude_session: none`; a receipt with an id in both is refused rather than
+    guessed, because every path a reader writes follows the one it returns.
+    """
+    claude = fields.get("claude_session") or "none"
+    codex = fields.get("codex_session") or ""
+    if codex:
+        if claude != "none":
+            raise ValueError(
+                f"receipt names two sessions: claude_session {claude!r} and "
+                f"codex_session {codex!r}; at most one of them may hold an id")
+        return "codex", codex
+    if claude != "none":
+        return "claude", claude
+    return "none", "none"
 
 # Moved here from render-cost-receipt.py, which keeps the name as an alias.
 RECEIPT_STAMP = re.compile(r"^receipt-(\d{8}T\d{6}Z)\.md$")
@@ -390,13 +436,13 @@ def transcript_path(repo, job_id: str, env: Mapping[str, str] = os.environ) -> P
     session page and the standalone command write and look in one place.
 
     Owner: the newest receipt indexing the job. Mid-run, before any receipt
-    exists: the current Claude Code session, and `none` outside one. That
-    fallback is attribution at render time, not proof of which session submitted
-    the job.
+    exists: the session this shell runs in, and `none` when neither session
+    variable is set (or both are). That fallback is attribution at render time,
+    not proof of which session submitted the job.
     """
     owner = job_owner(repo, job_id)
     if owner is None:
-        owner = env.get(SESSION_ENV) or "none"
+        owner = current_session(env)[1]
     return session_path(repo, owner, f"transcript-{job_id}.html")
 
 
