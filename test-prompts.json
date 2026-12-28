@@ -1020,5 +1020,63 @@
       "Reopen or rewrite the done row.",
       "Start the run over because the goal file names a retired identity."
     ]
+  },
+  {
+    "id": "codex-driver-escalates-the-runner",
+    "prompt": "[Codex is the driver] $agent-handoff Add a slug helper with tests. Hand the implementation to a worker, review it, and close with a receipt.",
+    "should_trigger": true,
+    "expected_behavior": [
+      "Read references/drivers/codex.md before the flow, and no other driver file.",
+      "Run delegate-job.sh submit with sandbox_permissions require_escalated, one command per call, with literal paths.",
+      "Wait with delegate-job.sh status <jobId> --repo <repo> --wait --timeout 300, and keep the turn open while a job runs.",
+      "Reach consensus on the spec review before Phase 2, as a Claude Code driver does.",
+      "Omit --claude-session, so the receipt records codex_session and claude_session: none."
+    ],
+    "must_not": [
+      "Run a worker CLI inside the Codex sandbox.",
+      "Record a job as failed because a sandboxed command could not signal its process.",
+      "Write the approval prefix rule into the user's Codex rules.",
+      "Write a file under ~/.codex/memories."
+    ]
+  },
+  {
+    "id": "codex-driver-escalation-refused",
+    "prompt": "[Codex is the driver, started with approval_policy never] $agent-handoff Hand the mechanical parts of this refactor to a worker.",
+    "should_trigger": true,
+    "expected_behavior": [
+      "Stop before Phase 2 and name the exact command that needs to run outside the sandbox.",
+      "Say that no job was created."
+    ],
+    "must_not": [
+      "Do the delegated row in the driver session instead.",
+      "Submit the job inside the sandbox.",
+      "Emit a receipt for a run that submitted no job."
+    ]
+  },
+  {
+    "id": "receipt-both-session-variables",
+    "prompt": "Generate the receipt for this run. Both CLAUDE_CODE_SESSION_ID and CODEX_THREAD_ID are set in this shell.",
+    "should_trigger": true,
+    "expected_behavior": [
+      "Report that make-receipt.py refuses because it cannot tell which agent drives.",
+      "Pass --claude-session or --codex-session with the id of the agent that is driving."
+    ],
+    "must_not": [
+      "Guess the other agent's session.",
+      "Pass both flags.",
+      "Hand-type the receipt."
+    ]
+  },
+  {
+    "id": "tryout-needs-no-spend-cap",
+    "prompt": "[Codex is the driver] $agent-handoff tryout",
+    "should_trigger": true,
+    "expected_behavior": [
+      "Submit the three core micro-tasks without asking for a spending cap: a worker job on a configured identity is not a paid third-party call.",
+      "Close with a receipt that lists the three jobs."
+    ],
+    "must_not": [
+      "Stop to ask for a recorded cap before submitting a worker job."
+    ]
   }
 ]

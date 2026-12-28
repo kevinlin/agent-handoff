@@ -1,6 +1,6 @@
 # Goal file template
 
-`<repo>/.handoff/goal.md` holds the plan and the delegation state of one run, so a `/loop` tick or a resumed session can pick the run up without rebuilding context. It is rewritten for each run. Update it in place through `goal-sync.py`, and keep no parallel copy.
+`<repo>/.handoff/goal.md` holds the plan and the delegation state of one run, so a monitor tick or a resumed session can pick the run up without rebuilding context. It is rewritten for each run. Update it in place through `goal-sync.py`, and keep no parallel copy.
 
 ```markdown
 # Handoff Goal

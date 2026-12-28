@@ -1,6 +1,6 @@
 # Delegation flow
 
-The run behind `/agent-handoff` and `/agent-handoff resume`. Claude Code is the driver: it plans, splits, delegates each row to an identity, monitors the background jobs, and reviews every diff before accepting it. Helper scripts are in `$HANDOFF_DIR/scripts/`, and job state is under `<repo>/.handoff/jobs/`.
+The run behind `/agent-handoff` and `/agent-handoff resume`. You are the driver: you plan, split, delegate each row to an identity, monitor the background jobs, and review every diff before accepting it. Your driver file (`references/drivers/`) says how your agent does the steps that differ. Helper scripts are in `$HANDOFF_DIR/scripts/`, and job state is under `<repo>/.handoff/jobs/`.
 
 ## On every entry, fresh or resumed
 
@@ -84,8 +84,8 @@ A fresh run:
 Monitor from evidence, never from chat text: the job's `status`, the tail of its `log.jsonl`, its `stderr.log`, and the repo (`git status --short`, `git diff --stat`, the fastest relevant check).
 
 - One short job, expected under about five minutes: block on it with `delegate-job.sh status <jobId> --repo "$REPO" --wait --timeout 300`.
-- Long or parallel jobs: start the built-in `/loop` skill at a 5-minute interval with a prompt like: read `.handoff/goal.md`, run `delegate-job.sh status` for every running jobId, tail each job's `log.jsonl` for its last event, update the statuses in the goal file, and when no job is left running, stop the loop and continue with Phase 4.
-- The loop reads each row's `depends` and does not submit a row until every dependency is `done`.
+- Long or parallel jobs: run a monitor tick every 5 minutes, the way your driver file says. A tick is: read `.handoff/goal.md`, run `delegate-job.sh status` for every running jobId, tail each job's `log.jsonl` for its last event, and update the statuses in the goal file. When no job is left running, continue with Phase 4.
+- A tick reads each row's `depends` and does not submit a row until every dependency is `done`.
 - An anomaly is a `FAILED` status, or no new JSONL event across two consecutive ticks. Cancel the job, read `stderr.log` and the tail of `log.jsonl`, then resubmit with a corrected prompt or take the task back into the driver. Record it under the goal file's `## Anomalies`. The backend file lists how that CLI reports a failure. An arbiter job is the exception: resubmit it once and never take the dispute back.
 - `permission_denied` in `status` and `result` counts the tool calls a worker was refused. A denied call does not change the exit code, so the worker ran to completion believing it had run checks it never ran. Treat any count above zero as a failed job whatever the exit code says: re-run the blocked commands yourself and record the anomaly. Zero does not prove the checks ran. The count is advisory, and the backend file says whether that CLI's denials are counted at all.
 
@@ -115,17 +115,17 @@ Monitor from evidence, never from chat text: the job's `status`, the tail of its
 
 ## Phase 5: Wrap up
 
-- Mark accepted rows `done` in `.handoff/goal.md`; the receipt saves a copy of it. Leave rows in `rejected` or `arbitration` as they are: dependency holds and the user's decision on resume read them. Stop any `/loop` still running.
+- Mark accepted rows `done` in `.handoff/goal.md`; the receipt saves a copy of it. Leave rows in `rejected` or `arbitration` as they are: dependency holds and the user's decision on resume read them. Stop any monitor loop still running.
 - Generate the Handoff Session Receipt (`references/session-receipt.md`) when the run submitted at least one job. The spec review and an arbiter job count. A run that submitted none has no receipt, and the report says so. If the run did submit jobs and the generator still refuses, compare `.handoff/session-start` and each job's `meta` with the jobIds in the goal file. Regenerate with `--started-at` when the `meta` files support a corrected window. Otherwise report that the receipt failed, and name the missing evidence.
 - Run the wrap-up memory step (`references/wrap-up-memory.md`).
 - Report to the user. The "Reporting back" list in `references/session-receipt.md` says what the report holds.
 
 ## In-session subagents
 
-A row with an identity always goes through `delegate-job.sh`. Two in-session channels remain for edge cases, and neither is a delegated job: a one-shot Codex subagent (a rescue agent) for a stuck step that wants a second diagnosis, and a plain Task-tool subagent when no Handoff identity fits the work at all. A subagent has no jobId, no durable state, no monitor loop, no bounded fix round and no receipt evidence. Pick by whether the work needs that lifecycle, never by which meter you would prefer.
+A row with an identity always goes through `delegate-job.sh`. An in-session subagent remains for two edge cases, and it is not a delegated job: a stuck step that wants a one-shot second diagnosis, and work that no Handoff identity fits at all. A subagent has no jobId, no durable state, no monitor loop, no bounded fix round and no receipt evidence. Pick by whether the work needs that lifecycle, never by which meter you would prefer.
 
 When you do spawn one, or the user asks for a step to run inline, pick the agent definition in this order:
 
 1. A `handoff-*` agent, if setup generated one (`handoff-deep-reasoner`, `handoff-fast-worker`, `handoff-arbiter`, `handoff-e2e-tester`, `handoff-operator`). Its model and effort are the user's own setup choice.
 2. The user's own similarly named agent (`deep-reasoner.md`, `fast-worker.md`, or one whose description clearly matches the identity). Use it as it is. Never rename or edit it.
-3. A plain Task-tool subagent with the identity described in the prompt. A repo with no setup yet lands here every time, and that is normal.
+3. A plain subagent with the identity described in the prompt. A repo with no setup yet lands here every time, and that is normal.

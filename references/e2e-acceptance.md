@@ -48,7 +48,7 @@ bash "$HANDOFF_DIR/scripts/delegate-job.sh" submit \
 
 The worktree lands at `<repo>/.handoff/worktrees/<jobId>`, and a fix round (`resume`) lands in the same tree on the same CLI. Once a worktree is merged or abandoned, run `delegate-job.sh cleanup <jobId> --repo "$REPO"`. It refuses a worktree with uncommitted changes and reports it instead of discarding work.
 
-Do not run `git worktree add` by hand for these rows, and do not use the Task tool's `isolation: "worktree"`: neither pins the base, records the metadata or has a cleanup contract.
+Do not run `git worktree add` by hand for these rows, and do not use your own agent's worktree option (the Task tool's `isolation: "worktree"`, or `codex --worktree`): none of them pins the base, records the metadata or has a cleanup contract.
 
 ## The packets carry everything
 

@@ -7,13 +7,14 @@ What the agent-handoff skill loads into context, and when. Introduced in v3.12.0
 ## Layers
 
 - **L1, `SKILL.md`.** Loads on every trigger. It holds the rules that always apply, where the scripts are, the command table and the reference map. Nothing else.
-- **L2, one reference per command.** `SKILL.md`'s command table names exactly one.
+- **L2, the driver file and one reference per command.** `SKILL.md` sends the driver to its own file first, then its command table names exactly one more.
 - **L3, read at the step that names it.** An L2 file sends the driver to an L3 file at the phase or condition that needs it. `SKILL.md` lists each one with when to read it, so no file is more than one hop from the entry point.
 - **`scripts/` run through Bash and `assets/` are read by scripts.** Neither enters the context.
 
 | Layer | File | Loaded when |
 |---|---|---|
 | L1 | `SKILL.md` | every trigger |
+| L2 | `references/drivers/claude.md`, `references/drivers/codex.md` | every trigger, only the one for the agent that is driving |
 | L2 | `references/delegation-flow.md` | `/agent-handoff`, `/agent-handoff resume`, any delegation request |
 | L2 | `references/setup-wizard.md` | `/agent-handoff config`, or a flow needs an unconfigured identity |
 | L2 | `references/identity-tryout.md` | `/agent-handoff tryout` |

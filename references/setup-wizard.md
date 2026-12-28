@@ -6,6 +6,7 @@
 
 Five identities. Each has its own `backend` (`claude`, `codex`, `copilot`, `cursor` or `antigravity`), `model`, `effort` and `permission_mode` (`default` or `allow-all`; absent means `default`), and they mix freely across vendors.
 
+- One config serves both drivers. Nothing in it says which agent drives.
 - `deep_reasoner`, `fast_worker` and `arbiter` are always configured. A config with only these three is complete.
 - `e2e_tester` is written only when setup runs `--with-e2e`, and `operator` only with `--with-operator`. Setup keeps an optional identity the config already has, unless the matching `--no-with-...` flag is given.
 - A config from before 4.0.0 still has `[e2e_specifier]` or `[e2e_verifier]`. Setup replaces them with `e2e_tester`, filled from the old specifier, and the preview shows the change.

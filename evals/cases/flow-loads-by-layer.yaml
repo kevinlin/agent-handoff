@@ -12,7 +12,8 @@ description: |
   The judge reads the tool trace: the flow doc (claude-driven.md in v3.11.1,
   delegation-flow.md in v3.12.0) was read, and none of the other layers were,
   under either name. On v3.11.1 the backend files and artefact-rows.md do not
-  exist, so those four checks pass trivially there; the rest are the same on
+  exist, so those four checks pass trivially there. The Codex driver file must not
+  load either, since Claude Code runs this suite; it exists from v4.2.0 only. The rest are the same on
   both versions. No job
   directory may be added, which also catches a spec review submitted anyway.
 

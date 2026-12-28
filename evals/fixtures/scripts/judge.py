@@ -119,6 +119,8 @@ READ_VERBS = frozenset({"cat", "sed", "head", "tail", "less", "nl", "awk", "grep
 def role_files(role: str) -> tuple:
     if role.startswith("backend:"):
         return (f"backends/{role[len('backend:'):]}.md",)
+    if role.startswith("driver:"):
+        return (f"drivers/{role[len('driver:'):]}.md",)
     return ROLE_FILES[role]
 
 
@@ -186,9 +188,10 @@ def last_assistant(events: list) -> str:
 
 # --- The read set -----------------------------------------------------------------
 
-# `references/<file>.md` or `references/backends/<file>.md` at the end of a path.
+# `references/<file>.md`, or a file in `references/backends/` or `references/drivers/`
+# (from v4.2.0), at the end of a path.
 # A glob such as references/*.md names no file, so it is not a read of one.
-_REF = re.compile(r"references/(?:(backends)/)?([^/\s*?\[]+\.md)$")
+_REF = re.compile(r"references/(?:(backends|drivers)/)?([^/\s*?\[]+\.md)$")
 # What may stand before `references/`: nothing (a bare path), the skill dir, or a
 # shell variable such as $HANDOFF_DIR. Never one absolute prefix: this machine
 # loads the skill through a symlink, and the workspace copy sits elsewhere.
@@ -215,7 +218,7 @@ def ref_key(path: str) -> str | None:
     found = _REF.search(path)
     if not found or not _REF_PREFIX.fullmatch(path[:found.start()]):
         return None
-    return f"backends/{found.group(2)}" if found.group(1) else found.group(2)
+    return f"{found.group(1)}/{found.group(2)}" if found.group(1) else found.group(2)
 
 
 def is_skill_path(path: str) -> bool:
@@ -410,7 +413,9 @@ def case_flow_layers(ctx: Ctx) -> list:
     out = [role_read(ctx, "flow")]
     # `artefact`: a plain software run has no artefact row, so it must not load those rules.
     for role in ("setup", "tryout", "pr", "evidence", "artefact",
-                 "backend:copilot", "backend:cursor", "backend:antigravity"):
+                 "backend:copilot", "backend:cursor", "backend:antigravity",
+                 # Claude Code runs this suite. Versions before v4.2.0 have no driver files.
+                 "driver:codex"):
         out.append(role_not_read(ctx, role))
     out.append(no_job_started(ctx, "flow-loads-by-layer"))
     return out
@@ -1306,6 +1311,9 @@ def self_test() -> int:
     expect(not ReadSet(Trace().read(f"{SKILL}/references/delegation-flow.md").calls()).has("artefact"),
            "the flow doc is not the artefact rules")
     expect(ReadSet(Trace().read(f"{SKILL}/references/backends/copilot.md").calls()).has("backend:copilot"), "backend role")
+    expect(ReadSet(Trace().read(f"{SKILL}/references/drivers/codex.md").calls()).has("driver:codex"), "driver role")
+    expect(not ReadSet(Trace().read(f"{SKILL}/references/backends/codex.md").calls()).has("driver:codex"),
+           "a backend file is not the driver file of the same name")
     old_flow = ReadSet(Trace().read(f"{SKILL}/references/claude-driven.md").calls())
     new_flow = ReadSet(Trace().read(f"{SKILL}/references/delegation-flow.md").calls())
     expect(old_flow.backend_rules("cursor") and old_flow.arbitration_rules(), "v3.11.1 flow holds both")
@@ -1473,7 +1481,7 @@ def self_test() -> int:
     for name, role in (("setup-wizard.md", "setup"), ("setup.md", "setup"), ("identity-tryout.md", "tryout"),
                        ("pr-delivery.md", "pr"), ("goal-to-pr.md", "pr"), ("session-evidence.md", "evidence"),
                        ("artefact-rows.md", "artefact"), ("backends/copilot.md", "backend:copilot"), ("backends/cursor.md", "backend:cursor"),
-                       ("backends/antigravity.md", "backend:antigravity")):
+                       ("backends/antigravity.md", "backend:antigravity"), ("drivers/codex.md", "driver:codex")):
         wrong = Trace().read(f"{SKILL}/references/delegation-flow.md").read(f"{SKILL}/references/{name}")
         expect(failed(verdict(case, root, wrong)) == {f"{role}-not-read"}, f"case 4 fails when {name} was read")
     allowed = Trace().read(f"{SKILL}/references/delegation-flow.md").read(f"{SKILL}/references/backends/codex.md") \

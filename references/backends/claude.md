@@ -1,6 +1,6 @@
 # Backend: claude
 
-A second Claude Code, run as its own background job.
+Claude Code, run as its own background job. When Claude Code also drives, it is a second one.
 
 - **Preflight:** `claude --version`.
 - **Posture:** `default` is `dontAsk` with the tools `Read Glob Grep Edit Write Bash`: a call the user's settings do not already approve is denied, not asked. `allow-all` is `bypassPermissions`. Neither adds an OS-level sandbox.

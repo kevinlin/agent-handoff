@@ -6,6 +6,7 @@ Every run that delegated at least one job ends with this block. It indexes the r
 [Handoff session receipt]
 phase: <planning | codex implementation | delegated implementation | review | final fix>
 claude_session: <sessionId or none>
+codex_session: <thread id; this line exists only when Codex drove the run>
 duration: <99min 12sec>
 codex_jobs: <0 | count>
 codex_job_durations: <none | jobId=12min 04sec; jobId=3min 41sec>
@@ -47,18 +48,18 @@ What you pass, and where each value comes from:
 
 What the generator measures itself:
 
-- `claude_session`, from `CLAUDE_CODE_SESSION_ID`, which Claude Code sets in every Bash subprocess. Omit `--claude-session`. When another agent drives the run, such as Cursor, the variable is unset: pass `--claude-session none`. Pass an id only to regenerate a past run's receipt.
+- The driving session. With Claude Code it is `claude_session`, from `CLAUDE_CODE_SESSION_ID`. With Codex it is `codex_session`, from `CODEX_THREAD_ID`, and `claude_session` is `none`. Pass no flag for either. A run that one agent started and the other finished is recorded under the agent that generates the receipt. When both variables are set, the generator cannot tell who drives and refuses: pass `--claude-session <id>` or `--codex-session <id>` for the agent you are. When another agent drives, such as Cursor, neither is set: pass `--claude-session none`. Otherwise pass an id only to regenerate a past run's receipt.
 - `duration`, wall clock from `.handoff/session-start` to now, so a run that sat on a permission prompt carries that wait. Phase 0 stamps the marker with `make-receipt.py --start`; without it the generator refuses.
 - The five `*_job_durations`, from each job's `submitted_at` and `exit_code`, split by backend. Jobs left from an earlier run are excluded. A job with no `exit_code` reads its state: `running`, `failed` when the worker died without writing one, or `cancelled`. When no job falls inside the window, the generator refuses the receipt.
 - `receipt_schema_version`, which is always `8`.
 
-The receipt is saved to `.handoff/sessions/<date>_<claude_session>/receipt-<stamp>.md`. When `.handoff/goal.md` names a job the receipt indexes, a copy is saved beside it as `goal-<stamp>.md`, so finish the goal file before you generate the receipt. A `goal: not saved` line on stderr is expected after a tryout. `/agent-handoff cost-receipt` and `/agent-handoff visualise` read that file, so a run that only printed the block leaves both with nothing. `--no-save` is for one case: a past run's receipt regenerated with `--ended-at` that should not leave a second file. `validate-receipt.py <file>` re-checks a saved receipt. Regenerate one that fails with the current generator. Never patch it by hand.
+The receipt is saved to `.handoff/sessions/<date>_<session id>/receipt-<stamp>.md`. When `.handoff/goal.md` names a job the receipt indexes, a copy is saved beside it as `goal-<stamp>.md`, so finish the goal file before you generate the receipt. A `goal: not saved` line on stderr is expected after a tryout. `/agent-handoff cost-receipt` and `/agent-handoff visualise` read that file, so a run that only printed the block leaves both with nothing. `--no-save` is for one case: a past run's receipt regenerated with `--ended-at` that should not leave a second file. `validate-receipt.py <file>` re-checks a saved receipt. Regenerate one that fails with the current generator. Never patch it by hand.
 
 ## Reporting back
 
 When a run or a tryout ends, tell the user:
 
-- the phase it ended in, and the Claude Code session id;
+- the phase it ended in, and your session id;
 - the files changed and the checks run;
 - the review findings fixed, and those still open;
 - whether the work is ready to commit. Do not commit by default;
