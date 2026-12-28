@@ -6,6 +6,12 @@ jobs yield the CLI's own cost figure, copilot jobs yield token counters plus an
 AI-credit meter, cursor and antigravity jobs yield token counters and no cost
 figure, and the driver row is scoped to the run interval. Nothing is
 estimated, and no saving is computed.
+
+The driver row measures the agent that closed the run: a Claude Code session's
+transcript under ~/.claude/projects, or a Codex thread's rollout under
+$CODEX_HOME/sessions. A Codex rollout is compressed to .jsonl.zst once it ages,
+so it is read through the `zstd` command when that is installed, and the row
+says so when it is not.
 """
 
 from __future__ import annotations
@@ -13,7 +19,10 @@ from __future__ import annotations
 import argparse
 import glob
 import json
+import os
 import re
+import shutil
+import subprocess
 import sys
 import webbrowser
 from datetime import datetime, timedelta, timezone
@@ -24,7 +33,7 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 from handoff_runtime import (  # noqa: E402
     RECEIPT_STAMP, EvidencePathError, inject, job_state, legacy_layout_note, read_meta,
-    run_date, run_stamp, saved_receipts, session_path)
+    receipt_session, run_date, run_stamp, saved_receipts, session_path)
 
 DEFAULT_TEMPLATE = Path(__file__).resolve().parents[1] / "assets" / "cost-receipt.html"
 RECEIPT_HEADER = "[Handoff session receipt]"
@@ -89,6 +98,12 @@ def load_receipt(text: str, repo: Path) -> dict:
         raise ReceiptError(
             f"receipt_schema_version must be {SCHEMA_VERSION}, got "
             f"{fields.get('receipt_schema_version')!r}; regenerate with make-receipt.py")
+    # The receipt names at most one session, and both readers build every output
+    # path from it. A receipt naming two is refused here rather than guessed at.
+    try:
+        receipt_session(fields)
+    except ValueError as error:
+        raise ReceiptError(str(error)) from error
 
     jobs_root = (repo / ".handoff" / "jobs").resolve()
     jobs: list[dict] = []
@@ -406,6 +421,118 @@ DURATION = re.compile(r"^(\d+)min ([0-5]\d)sec$")
 # resolves for callers that read it from here.
 DEFAULT_PROJECTS = Path.home() / ".claude" / "projects"
 
+# Where Codex keeps its rollouts. Read through a function, not a constant: a
+# test or a caller sets CODEX_HOME after this module is imported.
+CODEX_ROLLOUT_NAME = "rollout-*-{}.jsonl"
+DRIVER_AGENTS = {"claude": "Claude Code", "codex": "Codex", "none": "not recorded"}
+
+
+def codex_rollouts_root() -> Path:
+    """`$CODEX_HOME/sessions`, else `~/.codex/sessions`."""
+    return Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex") / "sessions"
+
+
+def driver_transcripts(driver: str, session_id: str) -> list[Path]:
+    """The one file a driver's own meter is read from, or an empty list.
+
+    `claude` is today's transcript under `DEFAULT_PROJECTS`. `codex` is the
+    rollout named for the thread id, plain before compressed: only the first is
+    ever read, so a plain and a `.jsonl.zst` copy of one rollout is counted
+    once. `none` has no transcript to read.
+    """
+    if driver == "claude":
+        # The session id is data, not a pattern: escape it before it reaches glob.
+        pattern = str(DEFAULT_PROJECTS / "*" / (glob.escape(session_id) + ".jsonl"))
+        return [Path(match) for match in sorted(glob.glob(pattern))]
+    if driver == "codex":
+        root = codex_rollouts_root()
+        escaped = glob.escape(session_id)
+        plain = sorted(glob.glob(str(root / "*" / "*" / "*" /
+                                     CODEX_ROLLOUT_NAME.format(escaped))))
+        if plain:
+            return [Path(match) for match in plain]
+        return [Path(match) for match in sorted(glob.glob(
+            str(root / "*" / "*" / "*" / (CODEX_ROLLOUT_NAME.format(escaped) + ".zst"))))]
+    return []
+
+
+def _read_rollout(path: Path) -> tuple[str, bool]:
+    """A rollout's text and whether it was read through `zstd`. `("", False)`
+    when it is compressed and no `zstd` can read it."""
+    if path.suffix != ".zst":
+        return path.read_text(encoding="utf-8", errors="replace"), True
+    if not shutil.which("zstd"):
+        return "", False
+    try:
+        decoded = subprocess.run(["zstd", "-dc", str(path)], capture_output=True, check=False)
+    except OSError:
+        return "", False
+    if decoded.returncode != 0:
+        return "", False
+    return decoded.stdout.decode("utf-8", errors="replace"), True
+
+
+def codex_driver_row(session_id: str, interval) -> dict:
+    """The Codex driver's own usage, summed from the rollout for its thread.
+
+    `payload.usage` on a `token_usage_record` is that model call's own count, so
+    the row sums the calls inside the interval. `thread_token_usage` and
+    `turn_token_usage` in the same payload are cumulative and are never read.
+    A row may carry its own `note`, which replaces DRIVER_NOTE[state].
+    """
+    blank = {"state": "unavailable", "usage": _blank_usage(),
+             "models": [], "cost_usd": None, "note": DRIVER_NOTE["unavailable"]}
+    matches = driver_transcripts("codex", session_id)
+    if not matches:
+        return blank
+    path = matches[0]
+    text, readable = _read_rollout(path)
+    if not readable:
+        note = ("transcript is compressed (.jsonl.zst) and zstd could not read it"
+                if shutil.which("zstd") else
+                "transcript is compressed (.jsonl.zst); install zstd to read it")
+        return {**blank, "state": "compressed", "note": note}
+
+    usage = _blank_usage()
+    models: set[str] = set()
+    counted = 0
+    unreadable = 0
+    # A last line with no newline is a write in progress, not a damaged line.
+    lines = text.split("\n")
+    complete = lines[:-1] if not text.endswith("\n") else lines
+    for line in complete:
+        if not line.strip():
+            continue
+        try:
+            event = json.loads(line)
+        except (json.JSONDecodeError, ValueError):
+            unreadable += 1
+            continue
+        if not isinstance(event, dict) or event.get("type") != "token_usage_record":
+            continue
+        payload = event.get("payload")
+        raw = payload.get("usage") if isinstance(payload, dict) else None
+        if not isinstance(raw, dict):
+            continue
+        if interval is not None:
+            stamp = _parse_ts(event.get("timestamp", ""))
+            if stamp is None or not (interval[0] <= stamp <= interval[1]):
+                continue
+        counted += 1
+        for counter, field in USAGE_FIELDS["codex"].items():
+            _add(usage, counter, raw.get(field))
+        if payload.get("model"):
+            models.add(payload["model"])
+
+    if not counted:
+        return {**blank, "note": "transcript has no usage record in this run's interval"}
+    state = "measured" if interval else "unscoped"
+    note = DRIVER_NOTE[state]
+    if unreadable:
+        note += f"; {unreadable} unreadable line(s) skipped, so the counts may be low"
+    return {"state": state, "usage": usage, "models": sorted(models),
+            "cost_usd": None, "note": note}
+
 
 def parse_duration(value: str) -> int:
     match = DURATION.match(value.strip())
@@ -615,8 +742,10 @@ def _relative_source(source: str, repo: Path | None) -> str:
 def build_payload(receipt: dict, rows: list[dict], driver: dict,
                   interval, sources: list[str], repo: Path | None = None) -> dict:
     fields = receipt["fields"]
+    driver_id = receipt_session(fields)
     return {
         "claude_session": fields.get("claude_session", "none"),
+        "codex_session": fields.get("codex_session") or None,
         "duration": fields.get("duration", "unknown"),
         "interval": ([interval[0].isoformat(), interval[1].isoformat()]
                      if interval else None),
@@ -631,7 +760,9 @@ def build_payload(receipt: dict, rows: list[dict], driver: dict,
                  for r in rows],
         # The state word alone does not say what unscoped means; the note the
         # markdown prints travels with the payload so both outputs say it once.
-        "driver": {**driver, "note": DRIVER_NOTE[driver["state"]]},
+        # A row may carry its own note, which replaces the state's text.
+        "driver": {**driver, "agent": DRIVER_AGENTS[driver_id[0]],
+                   "note": driver.get("note") or DRIVER_NOTE[driver["state"]]},
         "summary": summarize(rows),
         "sources": [_relative_source(source, repo) for source in sources],
         "counters": list(COUNTERS),
@@ -641,7 +772,8 @@ def build_payload(receipt: dict, rows: list[dict], driver: dict,
 def render_markdown(payload: dict) -> str:
     summary = payload["summary"]
     out = ["# Handoff Cost Receipt", ""]
-    out.append(f"- Session: `{payload['claude_session']}`")
+    # The id that is set: a Codex receipt carries `claude_session: none`.
+    out.append(f"- Session: `{payload.get('codex_session') or payload['claude_session']}`")
     out.append(f"- Run duration: {payload['duration']}")
     out.append("- Interval: " + (
         f"{payload['interval'][0]} to {payload['interval'][1]}"
@@ -702,7 +834,8 @@ def render_markdown(payload: dict) -> str:
 
     driver = payload["driver"]
     out += ["", "## Driver session", "",
-            f"State: {driver['state']} - {DRIVER_NOTE[driver['state']]}.",
+            f"Driver: {driver.get('agent', 'not recorded')}.",
+            f"State: {driver['state']} - {driver['note']}.",
             f"Models: {', '.join(driver['models']) or 'unknown'}. "
             "CLI-reported cost: unknown, the driver transcript carries no cost field.",
             "",
@@ -756,10 +889,11 @@ def main(argv: list[str] | None = None) -> int:
         print(f"ERROR: {error}", file=sys.stderr)
         return 2
 
-    # load_receipt() never validates claude_session, so the folder it names is
-    # checked here, where the output paths are built and before anything is read
-    # for the page or written. An unsafe id or a symlink exits 2 with nothing written.
-    session = receipt["fields"].get("claude_session", "none")
+    # load_receipt() has already refused a receipt naming two sessions, so this
+    # pair is one session or none. The folder it names is checked here, where the
+    # output paths are built and before anything is read for the page or written.
+    # An unsafe id or a symlink exits 2 with nothing written.
+    session_driver, session = receipt_session(receipt["fields"])
     stem = run_stamp(receipt_path)
     # The receipt's own date names a folder only when its session has none yet;
     # an existing folder is found by session id, so this never opens a second one.
@@ -773,9 +907,13 @@ def main(argv: list[str] | None = None) -> int:
 
     rows = [job_row(args.repo, job) for job in receipt["jobs"]]
     interval = run_interval(receipt_path, receipt["fields"].get("duration", "0min 00sec"))
-    driver = (driver_row(session, interval) if session != "none"
-              else {"state": "unavailable", "usage": _blank_usage(),
-                    "models": [], "cost_usd": None})
+    if session_driver == "codex":
+        driver = codex_driver_row(session, interval)
+    elif session_driver == "claude":
+        driver = driver_row(session, interval)
+    else:
+        driver = {"state": "unavailable", "usage": _blank_usage(),
+                  "models": [], "cost_usd": None}
 
     sources = [str(receipt_path)] + [
         str(args.repo / ".handoff" / "jobs" / r["job_id"] / "log.jsonl") for r in rows]

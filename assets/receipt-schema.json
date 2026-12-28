@@ -40,7 +40,13 @@
       "type": "string",
       "minLength": 1,
       "pattern": "^(none|[A-Za-z0-9][A-Za-z0-9._-]*)$",
-      "description": "Claude Code session id, or the literal string 'none'. The receipt's session folder is .handoff/sessions/<date>_<claude_session>/ (the bare sessions/none/ for 'none'), so the value must be one ordinary path segment: 'none' or an id that starts with a letter or digit and continues with letters, digits, '.', '_' or '-'."
+      "description": "Claude Code session id, or the literal string 'none'. The receipt's session folder is .handoff/sessions/<date>_<claude_session>/ (the bare sessions/none/ for 'none'), so the value must be one ordinary path segment: 'none' or an id that starts with a letter or digit and continues with letters, digits, '.', '_' or '-'. A Codex-driven run writes 'none' here and its thread id in codex_session."
+    },
+    "codex_session": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^(?!none$)[A-Za-z0-9][A-Za-z0-9._-]*$",
+      "description": "Optional. Codex thread id, written by a Codex-driven run with 'claude_session: none' on the line before it. The session folder is .handoff/sessions/<date>_<codex_session>/, so the value must be one ordinary path segment and never the literal 'none'. A receipt names at most one session, so this field and a claude_session id are mutually exclusive; a receipt that names no Codex session omits the line rather than writing 'none'."
     },
     "duration": {
       "type": "string",

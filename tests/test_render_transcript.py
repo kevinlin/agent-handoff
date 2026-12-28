@@ -27,6 +27,7 @@ rt = render_transcript
 hr = importlib.import_module("handoff_runtime")
 
 SESSION_ENV = "CLAUDE_CODE_SESSION_ID"
+CODEX_SESSION_ENV = "CODEX_THREAD_ID"
 
 
 @contextlib.contextmanager
@@ -54,10 +55,12 @@ class Base(unittest.TestCase):
         self.jobs.mkdir(parents=True)
         # Inside Claude Code the variable is set and in CI it is not; the
         # suite must give one answer, so it is removed unless a test sets it.
+        # The Codex pair goes too: a sandboxed Codex worker runs this suite.
         patcher = unittest.mock.patch.dict(os.environ)
         patcher.start()
         self.addCleanup(patcher.stop)
-        os.environ.pop(SESSION_ENV, None)
+        for name in (SESSION_ENV, CODEX_SESSION_ENV, "CODEX_SESSION_ID"):
+            os.environ.pop(name, None)
 
     def make_job(self, name, *, meta=None, log="", exit_code=None,
                  pid=None, cancelled=False, prompt=None):
@@ -325,6 +328,33 @@ class CliTests(Base):
         self.assertEqual([], folders_of(self.repo / ".handoff" / "sessions", "later-session"))
         self.assertEqual(written.resolve(), Path(out.strip()).resolve())
 
+    def test_a_codex_receipt_that_lists_the_job_takes_the_next_render(self):
+        # Rendered mid-run under a Claude session, before any receipt exists.
+        self.make_job("job-t-moved", log="", exit_code=0)
+        os.environ[SESSION_ENV] = "claude-run"
+        with clock("20261031"):
+            status, out, _ = self.run_main()
+        self.assertEqual(0, status)
+        claude_page = (self.repo / ".handoff" / "sessions" / "20261031_claude-run"
+                       / "transcript-job-t-moved.html")
+        self.assertEqual(claude_page.resolve(), Path(out.strip()).resolve())
+        # A Codex receipt then lists the job, and the next render follows it.
+        folder = self.repo / ".handoff" / "sessions" / "20261031_thread-1"
+        folder.mkdir(parents=True)
+        (folder / "receipt-20261031T120000Z.md").write_text(
+            receipt_text("none", codex="job-t-moved=1min 00sec")
+            .replace("claude_session: none", "claude_session: none\ncodex_session: thread-1"),
+            encoding="utf-8")
+        status, out, _ = self.run_main()
+        self.assertEqual(0, status)
+        codex_page = folder / "transcript-job-t-moved.html"
+        self.assertEqual(codex_page.resolve(), Path(out.strip()).resolve())
+        self.assertTrue(codex_page.is_file())
+        # The earlier page stays where it was written.
+        self.assertTrue(claude_page.is_file())
+        self.assertEqual(
+            [claude_page.name], [p.name for p in claude_page.parent.glob("transcript-*.html")])
+
     def test_an_unindexed_job_is_filed_under_the_env_session(self):
         self.make_job("job-t-two", log="", exit_code=0)
         os.environ[SESSION_ENV] = "env-session"
@@ -426,7 +456,8 @@ class EvidenceBase(unittest.TestCase):
         patcher = unittest.mock.patch.dict(os.environ)
         patcher.start()
         self.addCleanup(patcher.stop)
-        os.environ.pop(SESSION_ENV, None)
+        for name in (SESSION_ENV, CODEX_SESSION_ENV, "CODEX_SESSION_ID"):
+            os.environ.pop(name, None)
         self.sessions = self.repo / ".handoff" / "sessions"
 
     def folder_name(self, session: str, stamp: str = "", date: str | None = None) -> str:

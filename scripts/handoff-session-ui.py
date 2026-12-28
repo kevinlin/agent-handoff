@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import argparse
-import glob
 import hmac
 import importlib.util
 import json
@@ -24,8 +23,8 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 from handoff_runtime import (
-    EvidencePathError, goal_job_ids, inject, job_state, parse_goal, read_meta, run_date,
-    run_stamp, session_path, transcript_path)
+    EvidencePathError, goal_job_ids, inject, job_state, parse_goal, read_meta, receipt_session,
+    run_date, run_stamp, session_path, transcript_path)
 
 
 def load_module(name):
@@ -264,11 +263,12 @@ class Session:
         self.repo = repo.resolve()
         self.receipt_path = cost.resolve_receipt(self.repo, receipt).resolve()
         self.receipt = cost.load_receipt(self.receipt_path.read_text(encoding='utf-8'), self.repo)
-        # load_receipt() does not validate claude_session, and every path this
-        # page writes or reads follows it. Checked once here: an unsafe id or a
-        # symlinked folder raises EvidencePathError, which main reports as exit 2.
-        self.session_id = self.receipt['fields'].get('claude_session', 'none')
-        session_path(self.repo, self.session_id)
+        # load_receipt() has refused a receipt naming two sessions, and every
+        # path this page writes or reads follows the one it names. Checked once
+        # here: an unsafe id or a symlinked folder raises EvidencePathError,
+        # which main reports as exit 2.
+        self.session = receipt_session(self.receipt['fields'])
+        session_path(self.repo, self.session[1])
         self.indexed = {job['job_id'] for job in self.receipt['jobs']}
         self.locks = {}
         self.lock_guard = threading.Lock()
@@ -351,7 +351,7 @@ class Session:
         # `<stem>_*.svg` glob is gone: the migration renames those files. The
         # date matters only while the session has no folder, and it is the one
         # cost.main() passes, so the page and the renderer name the same folder.
-        return session_path(self.repo, self.session_id, 'diagram',
+        return session_path(self.repo, self.session[1], 'diagram',
                             f'session-timeline-{run_stamp(self.receipt_path)}.svg',
                             date=run_date(self.receipt_path))
 
@@ -366,7 +366,7 @@ class Session:
         """
         working = self.repo / '.handoff' / 'goal.md'
         try:
-            snapshot = session_path(self.repo, self.session_id,
+            snapshot = session_path(self.repo, self.session[1],
                                     f'goal-{run_stamp(self.receipt_path)}.md',
                                     date=run_date(self.receipt_path))
         except EvidencePathError:
@@ -435,9 +435,11 @@ class Session:
         for job_id in sorted(self.indexed):
             job = self.job_dir(job_id)
             inputs.extend(job / name for name in (*JOB_INPUTS, 'usage.json'))
-        session = self.receipt['fields'].get('claude_session', 'none')
-        if session != 'none':
-            inputs.extend(Path(p) for p in sorted(glob.glob(str(cost.DEFAULT_PROJECTS / '*' / (glob.escape(session) + '.jsonl')))))
+        # The driver's own transcript is a watched input, so a rollout that
+        # grows, or turns from .jsonl to .jsonl.zst, re-renders the page. Read
+        # through cost.driver_transcripts, which is the one function the driver
+        # row reads, so the page and the renderer name the same file.
+        inputs.extend(cost.driver_transcripts(*self.session))
         return inputs
 
     def render_cost(self):
@@ -445,17 +447,17 @@ class Session:
         current = cost.load_receipt(self.receipt_path.read_text(encoding='utf-8'), self.repo)
         if current['jobs'] != self.receipt['jobs']:
             raise ValueError('receipt job index changed; restart the session viewer')
-        # The folder follows the receipt's own claude_session, which cost.main()
-        # reads again from the file. If it changed since startup, the path
+        # The folder follows the receipt's own (driver, id) pair, which cost.main()
+        # reads again from the file. If either changed since startup, the path
         # checked here and the one main() writes could differ.
-        if current['fields'].get('claude_session', 'none') != self.session_id:
+        if receipt_session(current['fields']) != self.session:
             raise ValueError('receipt session changed; restart the session viewer')
         self.receipt = current
         stem = run_stamp(self.receipt_path)
         date = run_date(self.receipt_path)   # as cost.main() passes it
-        output = session_path(self.repo, self.session_id, f'cost-receipt-{stem}.html', date=date)
+        output = session_path(self.repo, self.session[1], f'cost-receipt-{stem}.html', date=date)
         # Both files are written by cost.main(), so both are checked.
-        session_path(self.repo, self.session_id, f'cost-receipt-{stem}.md', date=date)
+        session_path(self.repo, self.session[1], f'cost-receipt-{stem}.md', date=date)
         return self.cached(output, self.cost_inputs,
                            lambda: cost.main([str(self.receipt_path), '--repo', str(self.repo), '--no-open']))
 

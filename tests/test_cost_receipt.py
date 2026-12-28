@@ -143,6 +143,19 @@ class LoadReceiptTests(unittest.TestCase):
             receipt_text(cc_job_durations="job-c=2min 00sec",
                          copilot_job_durations="job-b=3min 00sec"), "backend")
 
+    def test_a_receipt_naming_two_sessions_is_refused(self):
+        self.assert_refused(receipt_text(codex_session="thread-1"), "two sessions")
+
+    def test_a_codex_receipt_loads_with_no_claude_session(self):
+        loaded = rcr.load_receipt(
+            receipt_text(claude_session="none", codex_session="thread-1"), self.tmp)
+        self.assertEqual("none", loaded["fields"]["claude_session"])
+        self.assertEqual("thread-1", loaded["fields"]["codex_session"])
+
+    def test_a_stored_receipt_without_the_field_still_loads(self):
+        loaded = rcr.load_receipt(receipt_text(), self.tmp)
+        self.assertNotIn("codex_session", loaded["fields"])
+
 
 CODEX_TURN = {"type": "turn.completed", "usage": {
     "input_tokens": 100, "cached_input_tokens": 60, "cache_write_input_tokens": 0,
@@ -520,9 +533,10 @@ class FiveBackendRoundTripTests(unittest.TestCase):
             (job / "meta").write_text(
                 f"backend={backend}\nmodel=m\nrole=fast_worker\nlabel=l\nsubmitted_at={submitted}\n")
             (job / "exit_code").write_text("0\n")
-        # `none` is refused while CLAUDE_CODE_SESSION_ID is set, so say it is not:
-        # the result must be the same inside Claude Code and in CI.
-        env = {key: value for key, value in os.environ.items() if key != "CLAUDE_CODE_SESSION_ID"}
+        # `none` is refused while a session variable is set, so say none is:
+        # the result must be the same inside Claude Code, inside Codex, and in CI.
+        env = {key: value for key, value in os.environ.items()
+               if key not in ("CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "CODEX_SESSION_ID")}
         made = subprocess.run(
             [sys.executable, str(ROOT / "scripts" / "make-receipt.py"), "--repo", str(tmp),
              "--phase", "delegated implementation", "--claude-session", "none",
@@ -727,6 +741,197 @@ def transcript_line(ts: str, tokens: int) -> str:
         "type": "assistant", "timestamp": ts,
         "message": {"model": "claude-opus-5",
                     "usage": {"input_tokens": tokens, "output_tokens": 1}}})
+
+
+def rollout_line(ts: str, tokens: int, *, model: str = "gpt-6.2-sol",
+                 cumulative: int = 0, kind: str = "token_usage_record") -> str:
+    """One rollout line: `usage` is that model call's own, `thread_token_usage` cumulative."""
+    return json.dumps({
+        "timestamp": ts, "type": kind,
+        "payload": {"thread_id": "t", "response_id": "r", "model": model,
+                    "usage": {"input_tokens": tokens, "cached_input_tokens": 1,
+                              "cache_write_input_tokens": 0, "output_tokens": 2,
+                              "reasoning_output_tokens": 0, "total_tokens": tokens + 2},
+                    "thread_token_usage": {"input_tokens": cumulative}}})
+
+
+class CodexDriverRowTests(unittest.TestCase):
+    """The driver row for a Codex-driven run, read from its rollout."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp)
+        self.codex_home = self.tmp / "codex-home"
+        self.rollout = (self.codex_home / "sessions" / "2026" / "12" / "28"
+                        / "rollout-2026-12-28T23-08-42-thread-1.jsonl")
+        self.rollout.parent.mkdir(parents=True)
+        self.interval = (datetime(2026, 12, 28, 15, 39, 0, tzinfo=timezone.utc),
+                         datetime(2026, 12, 28, 15, 50, 1, tzinfo=timezone.utc))
+        self.env = unittest.mock.patch.dict(os.environ, {"CODEX_HOME": str(self.codex_home)})
+        self.env.start()
+        self.addCleanup(self.env.stop)
+
+    def write(self, *lines: str, path: Path | None = None) -> Path:
+        target = path or self.rollout
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")
+        return target
+
+    def test_the_row_sums_only_the_calls_inside_the_interval(self):
+        self.write(rollout_line("2026-12-28T15:00:00.000Z", 10),
+                   rollout_line("2026-12-28T15:45:00.000Z", 100),
+                   rollout_line("2026-12-28T16:30:00.000Z", 1000))
+        row = rcr.codex_driver_row("thread-1", self.interval)
+        self.assertEqual("measured", row["state"])
+        self.assertEqual(100, row["usage"]["input"])
+        self.assertEqual(1, row["usage"]["cache_read"])
+        self.assertEqual(2, row["usage"]["output"])
+        self.assertEqual(["gpt-6.2-sol"], row["models"])
+        self.assertIsNone(row["cost_usd"])
+        self.assertEqual(rcr.DRIVER_NOTE["measured"], row["note"])
+
+    def test_the_cumulative_totals_are_never_read(self):
+        # thread_token_usage grows by the running total; only each call's own
+        # usage counts, so the row is 100 + 200 and never 100 + 300.
+        self.write(rollout_line("2026-12-28T15:45:00.000Z", 100, cumulative=100),
+                   rollout_line("2026-12-28T15:46:00.000Z", 200, cumulative=300))
+        self.assertEqual(300, rcr.codex_driver_row("thread-1", self.interval)["usage"]["input"])
+
+    def test_only_token_usage_records_count(self):
+        # Other line types carry a usage or info object of their own; counting
+        # one would inflate the row.
+        self.write(rollout_line("2026-12-28T15:45:00.000Z", 100),
+                   rollout_line("2026-12-28T15:46:00.000Z", 999, kind="turn.completed"),
+                   json.dumps({"timestamp": "2026-12-28T15:47:00.000Z", "type": "event_msg",
+                               "payload": {"type": "token_count", "info": {"total_token_usage":
+                                                                           {"input_tokens": 5}}}}))
+        self.assertEqual(100, rcr.codex_driver_row("thread-1", self.interval)["usage"]["input"])
+
+    def test_models_are_collected_from_the_records(self):
+        self.write(rollout_line("2026-12-28T15:45:00.000Z", 1, model="gpt-6.2-sol"),
+                   rollout_line("2026-12-28T15:46:00.000Z", 1, model="gpt-6.2-sol-mini"))
+        self.assertEqual(["gpt-6.2-sol", "gpt-6.2-sol-mini"],
+                         rcr.codex_driver_row("thread-1", self.interval)["models"])
+
+    def test_a_rollout_with_no_record_in_the_interval_says_so(self):
+        self.write(rollout_line("2026-12-28T15:00:00.000Z", 10),
+                   rollout_line("2026-12-28T16:30:00.000Z", 1000))
+        row = rcr.codex_driver_row("thread-1", self.interval)
+        self.assertEqual("unavailable", row["state"])
+        self.assertEqual(set(row["usage"].values()), {None})
+        self.assertEqual("transcript has no usage record in this run's interval", row["note"])
+
+    def test_no_rollout_for_the_thread_is_unavailable_with_the_existing_note(self):
+        row = rcr.codex_driver_row("thread-absent", self.interval)
+        self.assertEqual("unavailable", row["state"])
+        self.assertEqual(rcr.DRIVER_NOTE["unavailable"], row["note"])
+
+    def test_the_interval_is_read_from_the_rollouts_directory_it_finds(self):
+        # CODEX_HOME is read at call time, so a second home answers for itself.
+        other_home = self.tmp / "other-home"
+        other = (other_home / "sessions" / "2026" / "12" / "28"
+                 / "rollout-2026-12-28T23-08-42-thread-1.jsonl")
+        other.parent.mkdir(parents=True)
+        self.write(rollout_line("2026-12-28T15:45:00.000Z", 7), path=other)
+        with unittest.mock.patch.dict(os.environ, {"CODEX_HOME": str(other_home)}):
+            self.assertEqual(7, rcr.codex_driver_row("thread-1", self.interval)["usage"]["input"])
+
+    def test_the_default_home_is_codex_under_the_users_home(self):
+        # ~/.codex when CODEX_HOME is unset.
+        with unittest.mock.patch.dict(os.environ):
+            os.environ.pop("CODEX_HOME", None)
+            self.assertEqual(Path.home() / ".codex" / "sessions",
+                             rcr.codex_rollouts_root())
+
+    def test_an_unreadable_line_is_skipped_and_counted(self):
+        self.write(rollout_line("2026-12-28T15:45:00.000Z", 100),
+                   "{not json",
+                   rollout_line("2026-12-28T15:46:00.000Z", 50))
+        row = rcr.codex_driver_row("thread-1", self.interval)
+        self.assertEqual(150, row["usage"]["input"])
+        self.assertEqual("measured", row["state"])
+        self.assertEqual(rcr.DRIVER_NOTE["measured"]
+                         + "; 1 unreadable line(s) skipped, so the counts may be low",
+                         row["note"])
+
+    def test_an_unterminated_last_line_is_a_write_in_progress_not_unreadable(self):
+        # The driver is appending to the rollout as the row is read.
+        self.write(rollout_line("2026-12-28T15:45:00.000Z", 100))
+        with self.rollout.open("a", encoding="utf-8") as handle:
+            handle.write('{"timestamp":"2026-12-28T15:46:00.000Z","type":"token_usa')
+        row = rcr.codex_driver_row("thread-1", self.interval)
+        self.assertEqual(100, row["usage"]["input"])
+        self.assertEqual(rcr.DRIVER_NOTE["measured"], row["note"])
+
+    def test_the_session_id_is_a_literal_not_a_glob(self):
+        self.write(rollout_line("2026-12-28T15:45:00.000Z", 100))
+        self.assertEqual("unavailable", rcr.codex_driver_row("thread-*", self.interval)["state"])
+
+    def test_a_plain_and_a_compressed_copy_are_counted_once(self):
+        self.write(rollout_line("2026-12-28T15:45:00.000Z", 100))
+        compressed = self.rollout.with_name(self.rollout.name + ".zst")
+        compressed.write_bytes(b"not read")
+        self.assertEqual(100, rcr.codex_driver_row("thread-1", self.interval)["usage"]["input"])
+
+    def test_a_compressed_rollout_without_zstd_says_so(self):
+        compressed = self.rollout.with_name(self.rollout.name + ".zst")
+        compressed.write_bytes(b"\x28\xb5\x2f\xfd")
+        with unittest.mock.patch.object(rcr.shutil, "which", return_value=None):
+            row = rcr.codex_driver_row("thread-1", self.interval)
+        self.assertEqual("compressed", row["state"])
+        self.assertEqual("transcript is compressed (.jsonl.zst); install zstd to read it",
+                         row["note"])
+        self.assertEqual(set(row["usage"].values()), {None})
+
+    def test_a_compressed_rollout_zstd_cannot_read_says_so(self):
+        compressed = self.rollout.with_name(self.rollout.name + ".zst")
+        compressed.write_bytes(b"\x28\xb5\x2f\xfd damaged")
+        with unittest.mock.patch.object(rcr.shutil, "which", return_value="/usr/bin/zstd"), \
+                unittest.mock.patch.object(rcr.subprocess, "run",
+                                           return_value=unittest.mock.Mock(returncode=1, stdout=b"")):
+            row = rcr.codex_driver_row("thread-1", self.interval)
+        self.assertEqual("compressed", row["state"])
+        self.assertEqual("transcript is compressed (.jsonl.zst) and zstd could not read it",
+                         row["note"])
+
+    def fake_zstd(self):
+        """A `zstd` on PATH that prints the file's bytes, so this runs everywhere.
+
+        The reader asks it for `-dc <path>` and nothing else, so the fake has no
+        more to do than print the last argument.
+        """
+        folder = self.tmp / "bin"
+        folder.mkdir(exist_ok=True)
+        script = folder / "zstd"
+        script.write_text("#!/bin/sh\nfor last; do :; done\ncat \"$last\"\n", encoding="utf-8")
+        script.chmod(0o755)
+        environment = unittest.mock.patch.dict(
+            os.environ, {"PATH": str(folder) + os.pathsep + os.environ.get("PATH", "")})
+        environment.start()
+        self.addCleanup(environment.stop)
+        return script
+
+    def test_a_compressed_rollout_is_read_through_zstd(self):
+        self.fake_zstd()
+        plain = self.write(rollout_line("2026-12-28T15:45:00.000Z", 100))
+        compressed = plain.with_name(plain.name + ".zst")
+        compressed.write_bytes(plain.read_bytes())
+        plain.unlink()
+        row = rcr.codex_driver_row("thread-1", self.interval)
+        self.assertEqual("measured", row["state"])
+        self.assertEqual(100, row["usage"]["input"])
+        self.assertEqual(["gpt-6.2-sol"], row["models"])
+
+    def test_driver_transcripts_lists_the_rollout_for_each_driver(self):
+        self.write(rollout_line("2026-12-28T15:45:00.000Z", 100))
+        self.assertEqual([self.rollout], rcr.driver_transcripts("codex", "thread-1"))
+        self.assertEqual([], rcr.driver_transcripts("none", "thread-1"))
+        projects = self.tmp / "projects"
+        (projects / "slug").mkdir(parents=True)
+        (projects / "slug" / "sid-1.jsonl").write_text("")
+        with unittest.mock.patch.object(rcr, "DEFAULT_PROJECTS", projects):
+            self.assertEqual([projects / "slug" / "sid-1.jsonl"],
+                             rcr.driver_transcripts("claude", "sid-1"))
 
 
 class IntervalTests(unittest.TestCase):
@@ -996,13 +1201,13 @@ class MarkdownTests(unittest.TestCase):
         self.assertIn("claude-backed, copilot-backed, cursor-backed, "
                       "and antigravity-backed jobs: **2**", out)
 
-    def payload(self, rows=None, driver=None):
+    def payload(self, rows=None, driver=None, fields=None):
         rows = rows if rows is not None else [
             row("job-a", "codex", 779279), row("job-b", "claude", 160, cost=6.633623999999999)]
         driver = driver or {"state": "measured", "usage": {c: None for c in rcr.COUNTERS},
                             "models": ["claude-opus-5"], "cost_usd": None}
         return rcr.build_payload(
-            {"fields": {"claude_session": "sid-1", "duration": "11min 01sec"}},
+            {"fields": fields or {"claude_session": "sid-1", "duration": "11min 01sec"}},
             rows, driver, None, ["/x/.handoff/jobs/job-a/log.jsonl"])
 
     def test_both_figures_are_present_with_their_labels(self):
@@ -1023,6 +1228,46 @@ class MarkdownTests(unittest.TestCase):
 
     def test_the_overlap_is_stated(self):
         self.assertIn("not addends", rcr.render_markdown(self.payload()))
+
+    def test_a_claude_driver_is_named_in_the_payload_and_the_driver_section(self):
+        payload = self.payload()
+        self.assertEqual("Claude Code", payload["driver"]["agent"])
+        self.assertIsNone(payload["codex_session"])
+        self.assertEqual("sid-1", payload["claude_session"])
+        self.assertIn("Driver: Claude Code", rcr.render_markdown(payload))
+
+    def test_a_codex_driver_is_named_in_the_payload_and_the_driver_section(self):
+        payload = self.payload(fields={"claude_session": "none", "codex_session": "thread-1",
+                                       "duration": "11min 01sec"})
+        self.assertEqual("Codex", payload["driver"]["agent"])
+        self.assertEqual("thread-1", payload["codex_session"])
+        self.assertEqual("none", payload["claude_session"])
+        out = rcr.render_markdown(payload)
+        self.assertIn("Driver: Codex", out)
+        # The id the reader needs is the one that is set, not a bare `none`.
+        self.assertIn("- Session: `thread-1`", out)
+
+    def test_a_receipt_with_neither_session_names_no_driver(self):
+        payload = self.payload(fields={"claude_session": "none", "duration": "11min 01sec"})
+        self.assertEqual("not recorded", payload["driver"]["agent"])
+        self.assertIn("Driver: not recorded", rcr.render_markdown(payload))
+        self.assertIn("- Session: `none`", rcr.render_markdown(payload))
+
+    def test_a_rows_own_note_replaces_the_state_note_in_both_outputs(self):
+        note = "transcript has no usage record in this run's interval"
+        driver = {"state": "unavailable", "usage": {c: None for c in rcr.COUNTERS},
+                  "models": [], "cost_usd": None, "note": note}
+        payload = self.payload(driver=driver)
+        self.assertEqual(note, payload["driver"]["note"])
+        self.assertIn(f"State: unavailable - {note}.", rcr.render_markdown(payload))
+        html = rcr.inject(TEMPLATE.read_text(encoding="utf-8"), payload)
+        match = re.search(r'<script id="handoff-payload" type="application/json">(.*?)</script>',
+                          html, re.S)
+        self.assertEqual(note, json.loads(match.group(1))["driver"]["note"])
+
+    def test_a_row_with_no_note_keeps_the_existing_text(self):
+        payload = self.payload()
+        self.assertEqual(rcr.DRIVER_NOTE["measured"], payload["driver"]["note"])
 
     def test_no_line_equals_the_sum_of_the_two_figures(self):
         out = rcr.render_markdown(self.payload())
@@ -1133,6 +1378,11 @@ class TemplateTests(unittest.TestCase):
 
     def test_the_cursor_card_renders_its_counters(self):
         self.assertIn('figureCard("Ran on the Cursor meter", cursor,', self.html)
+
+    def test_the_template_shows_the_session_that_is_set_and_the_driver_agent(self):
+        self.assertIn('[["session", data.codex_session || data.claude_session]',
+                      self.html)
+        self.assertIn('`Driver: ${data.driver.agent || "not recorded"}.`', self.html)
 
     def test_only_the_outside_card_sets_counters_in_the_figure_face(self):
         self.assertIn("costNote(data.summary.outside_driver), true);", self.html)
@@ -1598,6 +1848,71 @@ class CliTests(unittest.TestCase):
         line = next(l for l in md.splitlines() if l.startswith("| `job-d`"))
         self.assertIn("GPT-5.4 Mini Low", line)
         self.assertIn("n/a - no cost figure", line)
+
+
+class CodexDriverCliTests(unittest.TestCase):
+    """A Codex receipt end to end: generated, validated, and rendered by both readers."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp)
+        self.codex_home = self.tmp / "codex-home"
+        self.rollout = (self.codex_home / "sessions" / "2026" / "12" / "28"
+                        / "rollout-2026-12-28T23-08-42-thread-1.jsonl")
+        self.rollout.parent.mkdir(parents=True)
+        job = self.tmp / ".handoff" / "jobs" / "job-a"
+        job.mkdir(parents=True)
+        self.started = datetime.now(timezone.utc) - timedelta(minutes=10)
+        (job / "meta").write_text(
+            "backend=codex\nmodel=m\nrole=r\nlabel=l\nsubmitted_at="
+            + self.started.strftime("%Y-%m-%dT%H:%M:%SZ") + "\n")
+        (job / "exit_code").write_text("0\n")
+        (job / "log.jsonl").write_text(json.dumps(CODEX_TURN) + "\n")
+        self.env = {key: value for key, value in os.environ.items()
+                    if key not in ("CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "CODEX_SESSION_ID")}
+        self.env["CODEX_HOME"] = str(self.codex_home)
+
+    def make(self, *extra):
+        started = datetime.now(timezone.utc) - timedelta(minutes=10)
+        return subprocess.run(
+            [sys.executable, str(ROOT / "scripts" / "make-receipt.py"), "--repo", str(self.tmp),
+             "--phase", "review", "--checks", "unittest", "--codex-jobs", "1",
+             "--scope", "project", "--config-source", "project", "--roles-used", "[]",
+             "--started-at", started.strftime("%Y-%m-%dT%H:%M:%SZ"), *extra],
+            capture_output=True, text=True, check=False, env=self.env)
+
+    def test_a_codex_receipt_end_to_end(self):
+        started = self.started
+        # One record inside the run's window and one well before it.
+        self.rollout.write_text("\n".join([
+            rollout_line((started - timedelta(hours=3)).strftime("%Y-%m-%dT%H:%M:%S.000Z"), 5000),
+            rollout_line((started + timedelta(minutes=1)).strftime("%Y-%m-%dT%H:%M:%S.000Z"), 100),
+        ]) + "\n")
+        made = self.make("--codex-session", "thread-1")
+        self.assertEqual(0, made.returncode, made.stderr)
+        block = made.stdout
+        self.assertIn("claude_session: none\ncodex_session: thread-1\n", block)
+        checked = subprocess.run(
+            [sys.executable, str(ROOT / "scripts" / "validate-receipt.py"), "-"],
+            input=block, capture_output=True, text=True, check=False)
+        self.assertEqual(0, checked.returncode, checked.stdout)
+        saved = next((self.tmp / ".handoff" / "sessions").glob("*/receipt-*.md"))
+        rendered = subprocess.run(
+            [sys.executable, str(SCRIPT), str(saved), "--repo", str(self.tmp), "--no-open"],
+            capture_output=True, text=True, check=False, env=self.env)
+        self.assertEqual(0, rendered.returncode, rendered.stderr)
+        # The outputs land in the thread's folder, not `none`.
+        outputs = sorted(p.name for p in saved.parent.iterdir())
+        self.assertEqual([f"cost-receipt-{saved.stem.removeprefix('receipt-')}.html",
+                          f"cost-receipt-{saved.stem.removeprefix('receipt-')}.md", saved.name],
+                         outputs)
+        md = (saved.parent / f"cost-receipt-{saved.stem.removeprefix('receipt-')}.md").read_text()
+        self.assertIn("- Session: `thread-1`", md)
+        self.assertIn("Driver: Codex", md)
+        # Only the call inside the interval was counted.
+        driver = md.split("## Driver session")[1]
+        self.assertIn("| 100 |", driver)
+        self.assertNotIn("5,100", driver)
 
 
 if __name__ == "__main__":

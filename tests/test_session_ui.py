@@ -24,6 +24,7 @@ import xml.etree.ElementTree as ET
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / 'tests/fixtures/session-view'
 SESSION_ENV = 'CLAUDE_CODE_SESSION_ID'
+CODEX_SESSION_ENV = 'CODEX_THREAD_ID'
 SPEC = importlib.util.spec_from_file_location('session_ui', ROOT / 'scripts/handoff-session-ui.py')
 ui = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(ui)
@@ -48,11 +49,13 @@ class SessionTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.repo = Path(self.temp.name).resolve()
         # Inside Claude Code the variable is set and in CI it is not; the suite
-        # must give one answer, so it is removed unless a test sets it.
+        # must give one answer, so it is removed unless a test sets it. The
+        # Codex pair goes too: a sandboxed Codex worker runs this suite.
         env = patch.dict(os.environ)
         env.start()
         self.addCleanup(env.stop)
-        os.environ.pop(SESSION_ENV, None)
+        for name in (SESSION_ENV, CODEX_SESSION_ENV, 'CODEX_SESSION_ID'):
+            os.environ.pop(name, None)
         # The fixture receipt says `claude_session: none`, so its folder is none.
         receipts = self.repo / '.handoff/sessions/none'
         receipts.mkdir(parents=True)
@@ -609,7 +612,9 @@ class SessionTests(unittest.TestCase):
                  '--phase', 'review', '--claude-session', 'multi-run', '--checks', 'unittest',
                  '--codex-jobs', '1', '--scope', 'project', '--config-source', 'project',
                  '--roles-used', '[]', '--started-at', stamped(started), '--ended-at', stamped(ended)],
-                capture_output=True, text=True, env={k: v for k, v in os.environ.items() if k != SESSION_ENV})
+                capture_output=True, text=True,
+                env={k: v for k, v in os.environ.items()
+                     if k not in (SESSION_ENV, CODEX_SESSION_ENV, 'CODEX_SESSION_ID')})
             self.assertEqual(0, made.returncode, made.stderr)
             self.assertIn('goal: ', made.stderr)
             receipts[number] = ended.strftime('%Y%m%dT%H%M%SZ')
@@ -981,9 +986,13 @@ class SessionTests(unittest.TestCase):
 
     def render_cost_quietly(self, session):
         unavailable = {'state': 'unavailable', 'usage': ui.cost._blank_usage(), 'models': [], 'cost_usd': None}
-        # Neither the driver row nor the cache inputs may read the real ~/.claude/projects.
+        # Neither the driver row nor the cache inputs may read the real ~/.claude/projects
+        # or ~/.codex/sessions.
+        codex_home = self.repo / 'codex-home'
         with patch.object(ui.cost, 'driver_row', return_value=unavailable), \
-                patch.object(ui.cost, 'DEFAULT_PROJECTS', self.repo / 'projects'), self.quiet():
+                patch.object(ui.cost, 'codex_driver_row', return_value=unavailable), \
+                patch.object(ui.cost, 'DEFAULT_PROJECTS', self.repo / 'projects'), \
+                patch.dict(os.environ, {'CODEX_HOME': str(codex_home)}), self.quiet():
             session.render_cost()
 
     def test_a_session_with_no_folder_yet_takes_the_receipts_stamp_date_on_the_page_and_in_cost_main(self):
@@ -1077,6 +1086,112 @@ class SessionTests(unittest.TestCase):
             self.session.render_cost()
         self.assertIn('restart the session viewer', str(caught.exception))
         renderer.assert_not_called()
+
+    def test_a_reload_whose_driver_changed_and_whose_id_did_not_is_refused(self):
+        # Start from a Claude session called thread-1, then rewrite the receipt
+        # as a Codex run of the same thread: the id is unchanged and only the
+        # driver moves, so a comparison that looked at the id alone would pass.
+        path = self.codex_receipt(session='thread-1', claude_session='thread-1')
+        session = ui.Session(self.repo, str(path))
+        self.assertEqual(('claude', 'thread-1'), session.session)
+        path.write_text(path.read_text().replace(
+            'claude_session: thread-1', 'claude_session: none\ncodex_session: thread-1'))
+        self.assertEqual(('codex', 'thread-1'), ui.receipt_session(
+            ui.cost.load_receipt(path.read_text(encoding='utf-8'), self.repo)['fields']))
+        with patch.object(ui.cost, 'main') as renderer, self.assertRaises(ValueError) as caught:
+            session.render_cost()
+        self.assertIn('restart the session viewer', str(caught.exception))
+        renderer.assert_not_called()
+
+    def codex_receipt(self, session='thread-1', *, claude_session='none'):
+        """A saved receipt rewritten as a Codex-driven one.
+
+        It lives under `sessions/`, where a real receipt does: `job_owner` reads
+        only there, and a transcript's owner comes from a receipt that indexes
+        the job.
+        """
+        folder = self.repo / '.handoff/sessions' / f'20260910_{session}'
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / 'receipt-20260910T003000Z.md'
+        path.write_text(self.receipt.read_text().replace(
+            'claude_session: none',
+            f'claude_session: {claude_session}' + ('' if claude_session != 'none'
+                                                   else f'\ncodex_session: {session}')))
+        return path
+
+    def test_a_codex_receipt_puts_the_page_and_the_cost_outputs_in_the_threads_folder(self):
+        path = self.codex_receipt()
+        session = ui.Session(self.repo, str(path))
+        folder = self.repo / '.handoff/sessions/20260910_thread-1'
+        self.assertEqual(('codex', 'thread-1'), session.session)
+        self.assertEqual(folder / 'diagram/session-timeline-20260910T003000Z.svg',
+                         session.diagram_target())
+        self.render_cost_quietly(session)
+        self.assertEqual(['cost-receipt-20260910T003000Z.html', 'cost-receipt-20260910T003000Z.md'],
+                         sorted(p.name for p in folder.glob('cost-receipt-*')))
+        # The receipt indexes job-a, so its transcript follows the same pair
+        # rather than the bare `none` folder the run started in.
+        self.assertEqual(folder / 'transcript-job-a.html',
+                         ui.transcript_path(self.repo, 'job-a'))
+
+    def test_a_receipt_naming_two_sessions_stops_the_page_at_startup(self):
+        path = self.receipt.parent / 'receipt-20260912T000000Z.md'
+        path.write_text(self.receipt.read_text().replace(
+            'claude_session: none', 'claude_session: sid-1\ncodex_session: thread-1'))
+        # load_receipt() is the one reader that refuses the pair, so both the
+        # page and the standalone renderer stop on its error type.
+        with self.assertRaises(ui.cost.ReceiptError) as caught:
+            ui.Session(self.repo, str(path))
+        self.assertIn('two sessions', str(caught.exception))
+        err = io.StringIO()
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+            self.assertEqual(2, ui.main([str(path), '--repo', str(self.repo), '--no-open']))
+        self.assertIn('ERROR: ', err.getvalue())
+
+    def test_the_cost_inputs_are_the_rollout_the_codex_driver_row_reads(self):
+        codex_home = self.repo / 'codex-home'
+        rollout = (codex_home / 'sessions/2026/09/10'
+                   / 'rollout-2026-09-10T00-00-00-thread-1.jsonl')
+        rollout.parent.mkdir(parents=True)
+        rollout.write_text('')
+        with patch.dict(os.environ, {'CODEX_HOME': str(codex_home)}):
+            session = ui.Session(self.repo, str(self.codex_receipt()))
+            self.assertIn(rollout, session.cost_inputs())
+            # Growth re-renders: the rollout is a watched input, not a one-off read.
+            with patch.object(ui.cost, 'main', side_effect=lambda argv: 0) as renderer:
+                output = ui.session_path(self.repo, 'thread-1',
+                                         'cost-receipt-20260910T003000Z.html')
+                output.parent.mkdir(parents=True, exist_ok=True)
+                output.write_text('page')
+                session.render_cost()
+                self.assertEqual(1, renderer.call_count)
+                before = renderer.call_count
+                os.utime(rollout, ns=(time.time_ns(), time.time_ns()))
+                session.render_cost()
+                self.assertEqual(before + 1, renderer.call_count)
+
+    def test_a_rollout_that_turns_from_plain_to_compressed_re_renders(self):
+        codex_home = self.repo / 'codex-home'
+        plain = (codex_home / 'sessions/2026/09/10'
+                 / 'rollout-2026-09-10T00-00-00-thread-1.jsonl')
+        plain.parent.mkdir(parents=True)
+        plain.write_text('')
+        with patch.dict(os.environ, {'CODEX_HOME': str(codex_home)}):
+            session = ui.Session(self.repo, str(self.codex_receipt()))
+            with patch.object(ui.cost, 'main', side_effect=lambda argv: 0) as renderer:
+                output = ui.session_path(self.repo, 'thread-1',
+                                         'cost-receipt-20260910T003000Z.html')
+                output.parent.mkdir(parents=True, exist_ok=True)
+                output.write_text('page')
+                session.render_cost()
+                self.assertEqual(1, renderer.call_count)
+                # Codex compresses the rollout: the plain copy goes and a .zst appears.
+                plain.unlink()
+                compressed = plain.with_name(plain.name + '.zst')
+                compressed.write_bytes(b'\x28\xb5\x2f\xfd')
+                session.render_cost()
+                self.assertEqual(2, renderer.call_count)
+                self.assertIn(compressed, session.cost_inputs())
 
 
 if __name__ == '__main__':
