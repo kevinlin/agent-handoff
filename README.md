@@ -31,7 +31,7 @@ One-line install with `npx`:
 npx skills@1.5.21 add kevinlin/agent-handoff -g
 ```
 
-That installs it for the agents the installer finds. To name them, add `-a claude-code`, `-a codex`, or both.
+To name the agents, add `-a claude-code`, `-a codex`, or both.
 
 Or ask your agent to install from GitHub:
 
