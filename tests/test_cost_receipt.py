@@ -146,6 +146,12 @@ class LoadReceiptTests(unittest.TestCase):
     def test_a_receipt_naming_two_sessions_is_refused(self):
         self.assert_refused(receipt_text(codex_session="thread-1"), "two sessions")
 
+    def test_a_receipt_naming_codex_session_none_is_refused(self):
+        # The validator refuses it, so the reader must agree rather than open a
+        # folder no Codex run owns.
+        self.assert_refused(receipt_text(claude_session="none", codex_session="none"),
+                            "codex_session")
+
     def test_a_codex_receipt_loads_with_no_claude_session(self):
         loaded = rcr.load_receipt(
             receipt_text(claude_session="none", codex_session="thread-1"), self.tmp)
@@ -854,6 +860,71 @@ class CodexDriverRowTests(unittest.TestCase):
                          + "; 1 unreadable line(s) skipped, so the counts may be low",
                          row["note"])
 
+    def test_a_usage_record_with_a_bad_field_is_unreadable_not_fatal(self):
+        """A damaged record must not crash either evidence view.
+
+        Each of these is a complete line that is a `token_usage_record` but
+        carries a field of the wrong type. The row skips it and counts it, and
+        the good records beside it still count.
+        """
+        good = rollout_line("2026-12-28T15:45:00.000Z", 100)
+        damaged = {
+            "timestamp with no timezone": {
+                "timestamp": "2026-12-28T15:46:00.000000", "type": "token_usage_record",
+                "payload": {"model": "gpt-6.2-sol", "usage": {"input_tokens": 50}}},
+            "timestamp not a string": {
+                "timestamp": 1782921600, "type": "token_usage_record",
+                "payload": {"model": "gpt-6.2-sol", "usage": {"input_tokens": 50}}},
+            "model not a string": {
+                "timestamp": "2026-12-28T15:46:00.000Z", "type": "token_usage_record",
+                "payload": {"model": ["gpt-6.2-sol"], "usage": {"input_tokens": 50}}},
+            "usage not an object": {
+                "timestamp": "2026-12-28T15:46:00.000Z", "type": "token_usage_record",
+                "payload": {"model": "gpt-6.2-sol", "usage": 50}},
+            "counter not a number": {
+                "timestamp": "2026-12-28T15:46:00.000Z", "type": "token_usage_record",
+                "payload": {"model": "gpt-6.2-sol",
+                            "usage": {"input_tokens": "50", "output_tokens": 2}}},
+            "counter a boolean": {
+                "timestamp": "2026-12-28T15:46:00.000Z", "type": "token_usage_record",
+                "payload": {"model": "gpt-6.2-sol",
+                            "usage": {"input_tokens": True, "output_tokens": 2}}},
+        }
+        for name, event in damaged.items():
+            with self.subTest(damage=name):
+                self.write(good, json.dumps(event),
+                           rollout_line("2026-12-28T15:47:00.000Z", 10))
+                row = rcr.codex_driver_row("thread-1", self.interval)
+                self.assertEqual(110, row["usage"]["input"], row["note"])
+                self.assertEqual(rcr.DRIVER_NOTE["measured"]
+                                 + "; 1 unreadable line(s) skipped, so the counts may be low",
+                                 row["note"])
+
+    def test_a_record_with_no_model_is_still_counted(self):
+        # Only the counters have to be present; a missing model is not damage.
+        self.write(json.dumps({"timestamp": "2026-12-28T15:45:00.000Z",
+                               "type": "token_usage_record",
+                               "payload": {"usage": {"input_tokens": 100}}}))
+        row = rcr.codex_driver_row("thread-1", self.interval)
+        self.assertEqual(100, row["usage"]["input"])
+        self.assertEqual([], row["models"])
+        self.assertEqual(rcr.DRIVER_NOTE["measured"], row["note"])
+
+    def test_nothing_counted_keeps_the_damage_in_the_note(self):
+        # Damage is the reason there is no record to count, so the note must
+        # say both: nothing usable in the interval, and how many lines were lost.
+        self.write(rollout_line("2026-12-28T16:30:00.000Z", 1000),
+                   "{not json",
+                   json.dumps({"timestamp": "2026-12-28T15:46:00.000000",
+                               "type": "token_usage_record",
+                               "payload": {"model": "gpt-6.2-sol",
+                                           "usage": {"input_tokens": 50}}}))
+        row = rcr.codex_driver_row("thread-1", self.interval)
+        self.assertEqual("unavailable", row["state"])
+        self.assertEqual(set(row["usage"].values()), {None})
+        self.assertEqual("transcript has no usage record in this run's interval; "
+                         "2 unreadable line(s) skipped", row["note"])
+
     def test_an_unterminated_last_line_is_a_write_in_progress_not_unreadable(self):
         # The driver is appending to the rollout as the row is read.
         self.write(rollout_line("2026-12-28T15:45:00.000Z", 100))
@@ -868,10 +939,27 @@ class CodexDriverRowTests(unittest.TestCase):
         self.assertEqual("unavailable", rcr.codex_driver_row("thread-*", self.interval)["state"])
 
     def test_a_plain_and_a_compressed_copy_are_counted_once(self):
+        # Both copies are readable and hold different numbers, so a reader that
+        # counted both would answer 1100. Through the fake `zstd`, the plain
+        # copy wins and the compressed one is never read.
+        self.fake_zstd()
         self.write(rollout_line("2026-12-28T15:45:00.000Z", 100))
         compressed = self.rollout.with_name(self.rollout.name + ".zst")
-        compressed.write_bytes(b"not read")
-        self.assertEqual(100, rcr.codex_driver_row("thread-1", self.interval)["usage"]["input"])
+        compressed.write_text(rollout_line("2026-12-28T15:45:00.000Z", 1000), encoding="utf-8")
+        row = rcr.codex_driver_row("thread-1", self.interval)
+        self.assertEqual(100, row["usage"]["input"])
+        # The compressed copy is not even opened: no damage is reported either.
+        self.assertEqual(rcr.DRIVER_NOTE["measured"], row["note"])
+
+    def test_the_plain_copy_wins_when_it_is_the_only_one_zstd_could_read(self):
+        # The mirror case: with no plain copy, the compressed one is read and
+        # its numbers count, so the precedence is what decides and not a filter.
+        self.fake_zstd()
+        compressed = self.rollout.with_name(self.rollout.name + ".zst")
+        compressed.write_text(rollout_line("2026-12-28T15:45:00.000Z", 1000), encoding="utf-8")
+        row = rcr.codex_driver_row("thread-1", self.interval)
+        self.assertEqual("measured", row["state"])
+        self.assertEqual(1000, row["usage"]["input"])
 
     def test_a_compressed_rollout_without_zstd_says_so(self):
         compressed = self.rollout.with_name(self.rollout.name + ".zst")

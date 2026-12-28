@@ -60,6 +60,11 @@ def _pid_alive(pid: int) -> bool:
     return True
 
 
+# ASCII digits only, for the pid file: `isdigit()` accepts `²` and `٣`, which
+# int() then refuses.
+_ASCII_DIGITS = re.compile(r"[0-9]+")
+
+
 def job_state(job_dir: Path) -> str:
     """Mirror delegate-job.sh job_state(). Absence of exit_code is never
     RUNNING on its own: a worker that died without writing one is FAILED."""
@@ -71,12 +76,15 @@ def job_state(job_dir: Path) -> str:
     pid_file = job_dir / "pid"
     if pid_file.is_file():
         raw = pid_file.read_text(encoding="utf-8").strip()
-        if raw.isdigit() and _pid_alive(int(raw)):
+        # ASCII digits only: `²`.isdigit() is True and int("²") raises, so a
+        # pid that is not a plain whole number names no process.
+        if _ASCII_DIGITS.fullmatch(raw) and _pid_alive(int(raw)):
             return "RUNNING"
-        # The worker may have written exit_code and exited between the two
-        # reads. Read it once more before calling a finished job FAILED.
-        if exit_code.is_file():
-            return "DONE" if exit_code.read_text(encoding="utf-8").strip() == "0" else "FAILED"
+    # The worker may have written exit_code and exited between the two reads,
+    # with or without a pid file. Read it once more before calling a finished
+    # job FAILED.
+    if exit_code.is_file():
+        return "DONE" if exit_code.read_text(encoding="utf-8").strip() == "0" else "FAILED"
     return "FAILED"
 
 
@@ -130,10 +138,16 @@ def receipt_session(fields: Mapping[str, str]) -> tuple[str, str]:
     `codex_session` is the optional field that a Codex-driven run writes with
     `claude_session: none`; a receipt with an id in both is refused rather than
     guessed, because every path a reader writes follows the one it returns.
+    `codex_session: none` is refused too: a run with no Codex session omits the
+    line, and `none` would open a folder no Codex run owns.
     """
     claude = fields.get("claude_session") or "none"
     codex = fields.get("codex_session") or ""
     if codex:
+        if codex == "none":
+            raise ValueError(
+                "codex_session must be a thread id, not 'none'; a receipt with no Codex "
+                "session omits the line")
         if claude != "none":
             raise ValueError(
                 f"receipt names two sessions: claude_session {claude!r} and "
