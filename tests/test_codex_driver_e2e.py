@@ -435,10 +435,15 @@ class CodexDriverAcceptance(unittest.TestCase):
     maxDiff = None
 
     def setUp(self):
-        temporary = tempfile.TemporaryDirectory()
+        temporary = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name).resolve()
         self.repo = make_repo(self.root)
+        # Before the tree is removed, let any job a scenario really launched
+        # (today's unrefused submit) settle. Otherwise its worker can still be
+        # writing into the tree as cleanup runs, which is a race in the fixture,
+        # not a finding about the code.
+        self.addCleanup(self.quiesce_jobs)
         (self.root / "home").mkdir()
         (self.root / "codex-home").mkdir()
         self.env = base_env(self.root)
@@ -448,6 +453,31 @@ class CodexDriverAcceptance(unittest.TestCase):
             write_fake(self.root / "bin" / "codex", fake_codex()))
 
     # -- the sandbox ------------------------------------------------------
+
+    def quiesce_jobs(self) -> None:
+        """Wait for every job this module really launched to write exit_code and
+        for its process to go. Stops nothing: a worker this module started is
+        reaped through its own handle, never by name or pattern.
+
+        Only a job with a run.sh was launched by the scripts; the fixture jobs a
+        scenario writes by hand have none, so they are left alone (their pid
+        files name pid 1 or 0 on purpose).
+        """
+        jobs = self.repo / ".handoff" / "jobs"
+        if not jobs.is_dir():
+            return
+        for job in jobs.iterdir():
+            if not (job / "run.sh").is_file():
+                continue
+            pid_file = job / "pid"
+            if not pid_file.is_file():
+                continue
+            try:
+                pid = int(pid_file.read_text(encoding="utf-8").strip())
+            except (OSError, ValueError):
+                continue
+            wait_until(lambda: (job / "exit_code").is_file() or not alive(pid), seconds=10)
+            wait_until(lambda: not alive(pid), seconds=10)
 
     def assert_refused(self, result, command: str):
         message = SANDBOX_REFUSAL.format(command=command)
