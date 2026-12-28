@@ -1,6 +1,6 @@
 # Changelog
 
-## v4.2.0 (2026-12-28)
+## v4.2.0 (2026-12-29)
 
 ### Codex can drive a run
 

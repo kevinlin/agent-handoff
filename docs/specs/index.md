@@ -31,4 +31,4 @@
 | [plan_skill-surface-layering.md](plan_skill-surface-layering.md) | Layered skill surface, purpose-named references, eval update | design_agent-handoff | v3.12.0 | implemented |
 | [plan_identity-set-and-artefact-rows.md](plan_identity-set-and-artefact-rows.md) | One e2e identity, an `operator`, rules for rows that are not a text diff | design_agent-identities-and-config | v4.0.0 | implemented |
 | [plan_run-from-cursor.md](plan_run-from-cursor.md) | Cursor as an emergency driver: job launch, receipt job states, Copilot answer without `phase` | design_agent-handoff-evidence | v4.1.1 | implemented |
-| [plan_codex-driver.md](plan_codex-driver.md) | Codex as a second driver: sandbox refusal, liveness, `codex_session`, driver files | design_driver-agents | v4.2.0 | planned |
+| [plan_codex-driver.md](plan_codex-driver.md) | Codex as a second driver: sandbox refusal, liveness, `codex_session`, driver files | design_driver-agents | v4.2.0 | implemented |

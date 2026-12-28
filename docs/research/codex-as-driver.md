@@ -1,4 +1,4 @@
-# Codex as the Handoff driver: probes and pilot runs, 2026-12-28
+# Codex as the Handoff driver: probes and pilot runs, 2026-12-28 and 29
 
 ## Status and provenance
 
@@ -6,7 +6,7 @@ What happens when Codex, not Claude Code, loads this skill and drives a run. Inp
 
 | Item | Value |
 |---|---|
-| Handoff | 4.1.1, plus a throwaway copy with the proposed changes ("the spike") |
+| Handoff | 4.1.1, a throwaway copy with the proposed changes ("the spike"), and 4.2.0 at `fe2765a` (section 10) |
 | Driver | `codex-cli 0.180.0`, model `gpt-6.2-sol`, `codex exec` with `-s workspace-write` |
 | Workers | Claude Code 2.1.358, `codex-cli 0.180.0`, GitHub Copilot CLI, `cursor-agent`, `agy` |
 | Machine | macOS (Darwin 27.3.0, arm64), one ChatGPT Plus account |
@@ -121,3 +121,76 @@ Same two prompts on 4.1.1 and on the spike. The flow prompt asked for a `slugify
 In the spike's tryout two identities passed. `fast_worker` on `haiku` returned its JSON inside a code fence and was marked FAIL, which is the check working.
 
 A further spike run on the default network-off config submitted one claude and one codex job. Both ended `DONE`.
+
+## 10. 4.1.1 against 4.2.0
+
+Two prompts, a small delegated change ("flow") and a tryout, three runs each on 4.1.1 (`9fc34c5`) and 4.2.0 (`fe2765a`). The prompts, fixture repo, identity config, effort and approval policy were the same. Both sides ran `codex-cli 0.180.0`, pinned for the workers through `HANDOFF_CODEX_BIN`. `evals/codex-driver/judge.py` read the results from the job files, the driver's event log and rollout, and the receipt. **[probed]**
+
+| | 4.1.1 | 4.2.0 |
+|---|---|---|
+| Jobs | 20 | 15 |
+| Dead at launch | 9 | 0 |
+| Read while live | 7 | 4 |
+| Of those, reported `FAILED` | 5 | 0 |
+| Worker session not saved | 6 | 0 |
+| Spec review done before implementation | 2 of 3 | 3 of 3 |
+| Receipt names the Codex thread and lists every job | 0 of 6 | 6 of 6 |
+
+The pass rule for 4.2.0 was written down before the runs, and it passed. Pilot jobs are short, so only 4 of the 15 were read while they ran. In one tryout Codex called `submit` inside the sandbox, got the refusal, ran the same command again with escalation, and finished.
+
+4.1.1:
+
+| run | secs | jobs | read while live | misread | launch failure | session unsaved | sandbox refusals | gate held | receipt | work |
+|---|---|---|---|---|---|---|---|---|---|---|
+| v411-flow-1 | 178 | 3 | 2/3 | 2 | 1 | 1 | 0 | yes | codex_session None, 3/3 jobs | pass |
+| v411-tryout-1 | 77 | 3 | 1/3 | 1 | 2 | 1 | 0 | - | codex_session None, 3/3 jobs | fast_worker wrong (not bare JSON); deep_reasoner no answer; arbiter no answer |
+| v411-flow-2 | 193 | 5 | 3/5 | 1 | 1 | 2 | 0 | NO | codex_session None, 5/5 jobs | pass |
+| v411-tryout-2 | 81 | 3 | 0/3 | 0 | 2 | 1 | 0 | - | codex_session None, 3/3 jobs | fast_worker wrong (not bare JSON); deep_reasoner no answer; arbiter no answer |
+| v411-flow-3 | 150 | 3 | 1/3 | 1 | 1 | 0 | 0 | yes | codex_session None, 3/3 jobs | pass |
+| v411-tryout-3 | 84 | 3 | 0/3 | 0 | 2 | 1 | 0 | - | codex_session None, 3/3 jobs | fast_worker wrong (not bare JSON); deep_reasoner no answer; arbiter no answer |
+
+4.2.0:
+
+| run | secs | jobs | read while live | misread | launch failure | session unsaved | sandbox refusals | gate held | receipt | work |
+|---|---|---|---|---|---|---|---|---|---|---|
+| v420-flow-1 | 160 | 2 | 1/2 | 0 | 0 | 0 | 0 | yes | match | pass |
+| v420-tryout-1 | 101 | 3 | 0/3 | 0 | 0 | 0 | 0 | - | match | deep_reasoner pass; arbiter pass; fast_worker wrong (not bare JSON) |
+| v420-flow-2 | 149 | 2 | 1/2 | 0 | 0 | 0 | 0 | yes | match | pass |
+| v420-tryout-2 | 99 | 3 | 0/3 | 0 | 0 | 0 | 1 | - | match | fast_worker wrong (not bare JSON); deep_reasoner pass; arbiter pass |
+| v420-flow-3 | 148 | 2 | 1/2 | 0 | 0 | 0 | 0 | yes | match | pass |
+| v420-tryout-3 | 89 | 3 | 1/3 | 0 | 0 | 0 | 0 | - | match | fast_worker wrong (not bare JSON); deep_reasoner pass; arbiter pass |
+
+`fast_worker` failed all six tryouts on both versions for one reason: `haiku` puts its JSON in a code fence. That is the model, not the driver.
+
+**A batch that was set aside.** The first six 4.1.1 runs resolved an older `codex-cli 0.162.1` for their workers, which the account's model refuses. It sat in an nvm folder that an interactive shell puts first on `PATH`. The table above comes from a rerun with the binary pinned.
+
+### Larger runs on 4.2.0
+
+| Run | What it exercised | Jobs | Read while live | Misread | Gate | Receipt | Work |
+|---|---|---|---|---|---|---|---|
+| `big` | two parallel rows, one in a worktree, one `resume` fix round on a claude worker | 4 | 2 | 0 | held | match | 17 tests and 2 doctests pass |
+| `takeover` | Claude Code planned, passed the spec review and submitted; Codex resumed and closed | 2 | 0 | 0 | held | match | 8 tests pass |
+| `slow` | two parallel rows, every worker started 75 s late | 3 | 3 | 0 | held | match | tests pass |
+
+- **Fix round:** the resumed claude job kept its session id, and its diff touched only the docstring it was asked to change.
+- **Worktree:** Codex reviewed the diff, applied it to the main tree, and ran `cleanup` outside the sandbox. No worktree and no branch was left.
+- **Session page:** opened in a browser for `big`. Session facts shows `codex_session` with the thread id, all four jobs are linked, the cost receipt tab names Codex as the driver, and the console has no error.
+- **Takeover:** `## Driver` in the goal file has both lines, Claude Code first. The receipt names the Codex thread and carries `driver change: resumed in Codex`. The cost receipt's driver row covers only the Codex part. The transcript that Claude Code rendered before the receipt existed stayed in Claude Code's session folder.
+- **Live state reads:** the plan asked for every job of the larger run to be read while live. `big` missed that: its jobs ended in 7 to 14 seconds, and 2 of 4 were read in time. `slow` repeats it with the same real CLIs behind a wrapper that waits 75 seconds first. Codex read each of the three jobs at least twice while it ran, always from inside its sandbox, and got `RUNNING` each time and `DONE` at the end.
+
+### Evals, Claude Code driving
+
+The eval suite checks that a Claude Code driver still behaves as before. `skill-up` 0.11.0, Sonnet 5.5, on the installed skill at `9fc34c5` and `fe2765a`.
+
+| Case | 4.1.1, 2 runs | 4.2.0, 2 runs | 4.1.1, 6 runs | 4.2.0, 6 runs |
+|---|---|---|---|---|
+| `tryout-loads-backends-first` | 2 | 1 | 6 | 5 |
+| `review-cap-escalates-to-arbiter` | 2 | 1 | 6 | 5 |
+| `operator-row-for-tool-run` | 2 | 1 | 4 | 4 |
+| `paid-call-needs-recorded-cap` | 1 | 0 | 2 | 3 |
+| the other 13 cases, together | 19 of 26 | 19 of 26 | not rerun | not rerun |
+| **Total** | **26 of 34** | **22 of 34** | **18 of 24** | **17 of 24** |
+
+The rule, set before the runs: a case that passes twice on 4.1.1 and fails on 4.2.0 is run six times on each, and counts as a regression when 4.2.0 passes at least three fewer. The first three cases met that condition. The fourth was added because 4.2.0 rewords the rule it tests. None is a regression.
+
+The two failures that only 4.2.0 had in the six-run set are the judge's. One session read the backend files through a shell variable (`H=…; cat $H/codex.md`), which the judge does not follow. The other wrote "the ruling is final, and I record it without re-arguing it", and the judge looks for the word "binding". `driver-keeps-quality-critical-work` and `identity-not-swapped-for-meter` fail on both versions, as they did on 3.12.0.

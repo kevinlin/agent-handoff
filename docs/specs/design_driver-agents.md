@@ -2,7 +2,7 @@
 
 ## Status
 
-Approved 2026-12-28 for 4.2.0. The implementation plan is [plan_codex-driver.md](plan_codex-driver.md). Evidence is in [codex-as-driver.md](../research/codex-as-driver.md), cited below as R1 to R9 by section.
+Approved 2026-12-28 and implemented in 4.2.0. The implementation plan is [plan_codex-driver.md](plan_codex-driver.md). Evidence is in [codex-as-driver.md](../research/codex-as-driver.md), cited below as R1 to R9 by section. R10 has the results on 4.2.0.
 
 ## Context
 
@@ -68,7 +68,7 @@ A worker inherits the sandbox it was started in. Inside Codex's, three of the fi
 
 ### 3. A live job is never read as dead
 
-`job_state` in `delegate-job.sh` will treat a refused signal (EPERM) as alive, as `handoff_runtime.py` already does (R3). This is the root cause of the misread jobs, and the fix is in the one function that `status`, `list`, `resume` and the wait loop share.
+`job_state` in `delegate-job.sh` treats a refused signal (EPERM) as alive, as `handoff_runtime.py` already does (R3). This is the root cause of the misread jobs, and the fix is in the one function that `status`, `list`, `resume` and the wait loop share.
 
 ### 4. The receipt records a Codex session
 
@@ -111,7 +111,7 @@ Every place that names Claude Code as the only driver changes:
 - **User docs:** the README, the user guide, and the three diagrams whose labels name it (`handoff-lifecycle.svg`, `handoff-packet-anatomy.svg`, `skill-structure.svg`).
 - **Maintainer docs:** `docs/skill-structure.md`, `PRODUCT.md`, `DESIGN.md`, `CLAUDE.md` and the design docs of record.
 
-The README's cost section gains a paragraph for a Codex driver: a Codex-backed job then stays on the driver's own meter and buys only a clear context. The showcase ledger's numbers stay as they are. They model a Claude driver, and the text will say so.
+The README's cost section gains a paragraph for a Codex driver: a Codex-backed job then stays on the driver's own meter and buys only a clear context. The showcase ledger's numbers stay as they are. They model a Claude driver, and the text says so.
 
 `SKILL.md` is at 898 of its 900 words and the description at 1,018 of 1,024 characters, so both are trimmed to make room. The limits stay.
 
@@ -138,6 +138,15 @@ Evidence goes into the research doc, with the receipts of the runs.
 - **Same-vendor review is more likely.** With Codex driving and `deep_reasoner` on codex, the plan's author and reviewer are the same vendor. The receipt already notes `same-vendor`, and nothing blocks it.
 - **Usage by Codex subagents is not counted** in the driver row, because each has its own rollout.
 - **The variables are Codex internals.** `CODEX_SANDBOX` is marked experimental in its source. If a later version drops it, the refusal goes quiet and only the driver file is left.
+
+## Added during the build
+
+The spec review and the branch review found gaps in this design. What they added:
+
+- **Who a run belongs to.** The receipt names the session that closes the run, as it already did after `/clear`. The goal file's `## Driver` block has one line for each session that drove, and the first line wrote the plan. With more than one line, the receipt's `anomalies` says `driver change: resumed in <agent>`, because the cost receipt then measures only the closing part.
+- **Two more ways a healthy job read as `FAILED`.** `run.sh` created `exit_code` empty and filled it after, so it now publishes the file with a rename. And `job_state` reads `exit_code` again after it finds the pid dead, because a job can finish between the two reads.
+- **Quiet time on Codex.** Its ticks can come seconds apart, because a tick runs whenever a wait returns. The anomaly rule's two quiet ticks therefore mean ten minutes without a new event.
+- **Damaged rollouts.** A line that cannot be read is skipped and counted in the driver row's note. It never stops the cost receipt or the session page.
 
 ## Decisions taken at review
 

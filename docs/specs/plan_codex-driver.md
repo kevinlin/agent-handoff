@@ -2,7 +2,7 @@
 
 ## Status
 
-Planned 2026-12-28 from the approved design, [design_driver-agents.md](design_driver-agents.md). Evidence: [codex-as-driver.md](../research/codex-as-driver.md) (R1 to R9 by section). Spec review the same day: six blocking findings, all accepted and written in below. The branch review (task 6) added five blocking and seven advisory findings, all accepted: `exit_code` is published by rename, a damaged rollout never stops a page, the goal file records who drove, and the pilot scripts are in `evals/codex-driver/`.
+Planned 2026-12-28 and implemented 2026-12-29, from the approved design, [design_driver-agents.md](design_driver-agents.md). Evidence: [codex-as-driver.md](../research/codex-as-driver.md) (R1 to R9 by section). Spec review the same day: six blocking findings, all accepted and written in below. The branch review (task 6) added five blocking and seven advisory findings, all accepted: `exit_code` is published by rename, a damaged rollout never stops a page, the goal file records who drove, and the pilot scripts are in `evals/codex-driver/`.
 
 **Goal:** Codex can load the skill and drive a whole run with the same jobs, gates and receipt as Claude Code. A Claude-driven run behaves as it does on 4.1.1.
 
