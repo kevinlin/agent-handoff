@@ -134,16 +134,12 @@ def job_durations(repo: str, started: datetime, ended: datetime) -> dict[str, st
         exit_code = meta.with_name("exit_code")
         # No exit_code alone is not running: a killed worker never writes one,
         # so read the state `status` reports (running, failed or cancelled).
-        # job_state reads exit_code again after a dead pid, so a job that
-        # finished during the probe answers DONE with the file now present;
-        # either way a job with an exit_code gets its measured duration, and
-        # `done` is not a state the receipt grammar accepts.
-        if exit_code.is_file():
-            value = format_duration(exit_code.stat().st_mtime - submitted.timestamp())
-        else:
-            state = job_state(meta.parent)
-            value = (format_duration(exit_code.stat().st_mtime - submitted.timestamp())
-                     if state == "DONE" else state.lower())
+        # The worker can finish during that read, so look for the file once
+        # more: a job with an exit_code gets its measured duration, passed or
+        # failed, and `done` is not a state the receipt grammar accepts.
+        state = "" if exit_code.is_file() else job_state(meta.parent).lower()
+        value = (format_duration(exit_code.stat().st_mtime - submitted.timestamp())
+                 if exit_code.is_file() else state)
         backend = re.search(r"^backend=(.+)$", text, re.M)
         named = backend.group(1).strip() if backend else ""
         bucket = named if named in BACKENDS else "codex"

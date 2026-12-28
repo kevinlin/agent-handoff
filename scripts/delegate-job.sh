@@ -1444,7 +1444,7 @@ cmd_result() {
   # directory the caller cannot write, the file holds nothing and the id exists
   # only in this output.
   local SESSION_ID
-  SESSION_ID="$(extract_session_id "$BACKEND")"
+  SESSION_ID="$(extract_session_id "$BACKEND")" || true
 
   # stderr.log and the id the round asked for are inputs of the antigravity branch
   # only: a print timeout leaves nothing but a stderr line, and a lost session is

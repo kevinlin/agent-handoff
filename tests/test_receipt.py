@@ -949,34 +949,37 @@ class MakeReceiptTests(unittest.TestCase):
         DONE for a job that had none when the durations were first measured. The
         entry then has to be a measured duration, never `job-a=done`.
         """
-        repo = self.temp_repo()
-        # Truncated, as stamp() writes it: a submitted_at with no microseconds
-        # must not sort before the window's own start.
-        started = (datetime.now(timezone.utc).replace(microsecond=0) - timedelta(hours=1))
-        ended = started + timedelta(minutes=2, seconds=5)
-        job = self.write_job(repo, "job-a", started + timedelta(minutes=1), None, live=False)
-        (job / "exit_code").write_text("0\n")
-        os.utime(job / "exit_code", (ended.timestamp(), ended.timestamp()))
+        # A worker that failed finishes the same way, and is measured the same way.
+        for code in ("0", "1"):
+            with self.subTest(exit_code=code):
+                repo = self.temp_repo()
+                # Truncated, as stamp() writes it: a submitted_at with no microseconds
+                # must not sort before the window's own start.
+                started = (datetime.now(timezone.utc).replace(microsecond=0) - timedelta(hours=1))
+                ended = started + timedelta(minutes=2, seconds=5)
+                job = self.write_job(repo, "job-a", started + timedelta(minutes=1), None, live=False)
+                (job / "exit_code").write_text(code + "\n")
+                os.utime(job / "exit_code", (ended.timestamp(), ended.timestamp()))
 
-        real_is_file = Path.is_file
-        seen = []
+                real_is_file = Path.is_file
+                seen = []
 
-        def hidden_once(path):
-            # The first look at exit_code misses; the worker writes it before
-            # the next look, which is the one job_state makes after the dead pid.
-            # Compared by name: job_durations globs a resolved repo path.
-            if path.name == "exit_code":
-                seen.append(path)
-                if len(seen) == 1:
-                    return False
-            return real_is_file(path)
+                def hidden_once(path):
+                    # The first look at exit_code misses; the worker writes it before
+                    # the next look, which is the one job_state makes after the dead pid.
+                    # Compared by name: job_durations globs a resolved repo path.
+                    if path.name == "exit_code":
+                        seen.append(path)
+                        if len(seen) == 1:
+                            return False
+                    return real_is_file(path)
 
-        with unittest.mock.patch.object(Path, "is_file", autospec=True,
-                                        side_effect=hidden_once):
-            durations = make_receipt.job_durations(repo, started, started + timedelta(hours=1))
-        self.assertGreaterEqual(len(seen), 2, "exit_code was read only once")
-        # Submitted one minute in, finished 65 seconds later.
-        self.assertEqual("job-a=1min 05sec", durations["codex"])
+                with unittest.mock.patch.object(Path, "is_file", autospec=True,
+                                                side_effect=hidden_once):
+                    durations = make_receipt.job_durations(repo, started, started + timedelta(hours=1))
+                self.assertGreaterEqual(len(seen), 2, "exit_code was read only once")
+                # Submitted one minute in, finished 65 seconds later.
+                self.assertEqual("job-a=1min 05sec", durations["codex"])
 
     def test_mixed_backend_jobs_are_partitioned_by_their_meta(self):
         repo = self.temp_repo()
