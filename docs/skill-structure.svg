@@ -53,7 +53,7 @@ text { font-family: 'JetBrains Mono', 'SF Mono', 'Cascadia Code', 'Noto Sans Mon
 <rect x="330" y="286" width="300" height="74" rx="6" fill="var(--color-primary-fill)" stroke="var(--color-primary-stroke)" stroke-width="1.5"/>
 <text x="342" y="308" fill="var(--text)" font-size="14" font-weight="600" text-anchor="start">setup-wizard.md</text>
 <text x="342" y="326" fill="var(--text-muted)" font-size="12" font-weight="400" text-anchor="start">/agent-handoff config</text>
-<text x="342" y="342" fill="var(--text-muted)" font-size="12" font-weight="400" text-anchor="start">2,045 words</text>
+<text x="342" y="342" fill="var(--text-muted)" font-size="12" font-weight="400" text-anchor="start">870 words</text>
 <rect x="330" y="372" width="300" height="74" rx="6" fill="var(--mask)"/>
 <rect x="330" y="372" width="300" height="74" rx="6" fill="var(--color-primary-fill)" stroke="var(--color-primary-stroke)" stroke-width="1.5"/>
 <text x="342" y="394" fill="var(--text)" font-size="14" font-weight="600" text-anchor="start">identity-tryout.md</text>
@@ -167,7 +167,7 @@ text { font-family: 'JetBrains Mono', 'SF Mono', 'Cascadia Code', 'Noto Sans Mon
 <text x="310" y="794" fill="var(--text)" font-size="12" font-weight="600" text-anchor="start">/agent-handoff transcript</text>
 <text x="310" y="810" fill="var(--text-muted)" font-size="12" font-weight="400" text-anchor="start">2,061 words  (v3.12.0: 1,829)</text>
 <text x="310" y="836" fill="var(--text)" font-size="12" font-weight="600" text-anchor="start">/agent-handoff config</text>
-<text x="310" y="852" fill="var(--text-muted)" font-size="12" font-weight="400" text-anchor="start">2,703 words  (v3.12.0: 2,561)</text>
+<text x="310" y="852" fill="var(--text-muted)" font-size="12" font-weight="400" text-anchor="start">2,045 words  (v3.12.0: 2,561)</text>
 <text x="310" y="880" fill="var(--text-muted)" font-size="12" font-weight="400" text-anchor="start">Arbitration, e2e, artefact rows and PR</text>
 <text x="310" y="896" fill="var(--text-muted)" font-size="12" font-weight="400" text-anchor="start">delivery load only when a run reaches them.</text>
 <text x="30" y="944" fill="var(--text)" font-size="14" font-weight="700" text-anchor="start">Legend</text>
